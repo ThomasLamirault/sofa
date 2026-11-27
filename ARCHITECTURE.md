@@ -118,15 +118,17 @@ flowchart TB
 
 ### 4.1 Workflow par ticket (`TicketWorkflow`)
 
-- Dès qu'un ticket quitte `Draft`, SoFa démarre un **Workflow Temporal long-running** identifié par `ticket-<id>`.
+- Dès qu'un ticket quitte `Draft`, SoFa démarre un **Workflow Temporal long-running** identifié par `ticket-<id>` qui reste actif jusqu'à l'**archivage** du ticket (un ticket en `Done` peut être rouvert et glissé vers n'importe quelle étape).
 - Chaque drag-and-drop manuel envoie un **Temporal Signal** (`StageMovedSignal`) au workflow :
   - Si une Activity d'étape est en cours, le workflow **annule proprement** le contexte de l'Activity (SIGINT/SIGTERM au process `pi` + nettoyage des clés SSH temporaires) avant d'enchaîner sur la nouvelle étape.
-  - Les retours arrière (ex : `Test` → `Implement`) créent un nouveau `StageRun` tout en conservant l'historique complet et en injectant les artefacts existants (ex : `test-report.md`) dans le contexte de l'étape cible.
+  - Les retours arrière (ex : `Test` → `Implement`, ou réouverture depuis `Done` vers n'importe quelle étape) créent un nouveau `StageRun` avec une session fraîche tout en conservant le `Workspace` + la branche Git existants (`sofa/<id>-<slug>` et même Draft PR) ainsi que l'historique complet, et en injectant les derniers artefacts de référence (ex : `test-report.md`) dans le contexte de l'étape cible.
   - Un retour vers `Draft` met le workflow en pause sans lancer d'agent.
+  - L'**archivage** (`ArchiveTicketSignal`), déclenchable depuis **n'importe quelle étape**, annule proprement tout `StageRun` actif, nettoie le `Workspace` Git local, clôture définitivement le workflow et place le ticket en **lecture seule permanente** dans le **panneau Archives / Historique** (artefacts, runs et rapport final conservés).
 - **File prioritaire par colonne** : un coordinateur de slots par colonne (concurrence configurable, défaut = 1) attribue l'exécution selon l'ordre `High > Medium > Low` puis date d'entrée dans la colonne (FIFO), **sans préempter** un ticket déjà en cours.
 - **Timeouts, Heartbeats & Retries** :
   - Pendant qu'un agent attend une saisie humaine (`waiting_input` signalé par `pi-sofa-bridge`), l'Activity maintient son heartbeat et suspend le décompte du timeout d'exécution.
   - En cas de panne technique (crash process, coupure réseau, rate-limit API), Temporal applique la politique de retry et relance `pi` avec le même `--session-id` afin de reprendre la conversation sans perte de contexte.
+  - Le dialogue complémentaire dans le terminal après `ready`/`failed` fait toujours partie du **même `StageRun`** ; seul le bouton **Relancer** ou une nouvelle entrée dans la colonne ouvre un nouveau `StageRun`.
 
 ### 4.2 Couplage `pi` CLI + Micro-extension `pi-sofa-bridge`
 
@@ -146,7 +148,7 @@ Au lancement d'un `StageRun`, le driver `pi` :
 
 ## 5. Contrat des 6 étapes & Artefacts
 
-Les artefacts d'un ticket sont stockés hors du repo Git cible dans `~/.sofa/tickets/<id>/artifacts/` et indexés dans PostgreSQL.
+Les artefacts d'un ticket sont stockés hors du repo Git cible dans `~/.sofa/tickets/<id>/runs/<stage-run-id>/artifacts/` et indexés dans PostgreSQL. Chaque `StageRun` conserve son propre snapshot consultable dans l'historique, le **dernier `StageRun`** de chaque étape faisant foi pour les badges de la carte et le handoff vers les étapes suivantes.
 
 | Étape | Déclenchement IA | Entrées clés | Sorties attendues |
 | :--- | :--- | :--- | :--- |
@@ -176,7 +178,7 @@ Les artefacts d'un ticket sont stockés hors du repo Git cible dans `~/.sofa/tic
 - `ai_profiles` (`id`, `name`, `runner_type`, `provider`, `model`, `base_url`, `api_key_secret_path`, `thinking_level`, `max_tokens_budget`, `system_prompt`, `selected_skills_json`, `allowed_secret_paths_json`).
 - `skill_roots` (`id`, `path`, `label`).
 - `deploy_targets` (`id`, `name`, `target_type`, `config_json`, `instructions`, `require_confirmation`, `allowed_secret_paths_json`, `default_repo_url`).
-- `tickets` (`id`, `board_id`, `column_id`, `title`, `description`, `priority`, `tags_json`, `repo_source`, `branch_name`, `pr_url`, `deploy_target_id`, `execution_status`, `temporal_workflow_id`, `column_entered_at`, `created_at`, `updated_at`).
+- `tickets` (`id`, `board_id`, `column_id`, `title`, `description`, `priority`, `tags_json`, `repo_source`, `branch_name`, `pr_url`, `deploy_target_id`, `execution_status`, `temporal_workflow_id`, `column_entered_at`, `archived_at`, `created_at`, `updated_at`).
 - `stage_runs` (`id`, `ticket_id`, `stage_key`, `ai_profile_id`, `session_id`, `status`, `tokens_in`, `tokens_out`, `started_at`, `ended_at`, `error_message`).
 - `ticket_artifacts` (`id`, `ticket_id`, `stage_run_id`, `kind`, `file_path`, `summary_json`, `updated_at`).
 
