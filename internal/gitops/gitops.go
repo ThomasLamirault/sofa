@@ -3,6 +3,7 @@ package gitops
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -15,7 +16,7 @@ import (
 )
 
 type SyncSpec struct {
-	RepoDir       string
+	RepositoryDir string
 	Branch        string
 	BaseBranch    string
 	RepositoryURL string
@@ -32,49 +33,73 @@ type SyncResult struct {
 	PRURL     string
 }
 
+type draftPRParams struct {
+	apiBase string
+	token   string
+	owner   string
+	name    string
+	head    string
+	base    string
+	title   string
+	body    string
+}
+
+// GitHubAuthEnv returns temporary git config env vars authenticating HTTPS github.com
+// operations without persisting the secret token in .git/config or process argv.
+func GitHubAuthEnv(token string) []string {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil
+	}
+	basic := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + token))
+	return []string{
+		"GIT_CONFIG_COUNT=1",
+		"GIT_CONFIG_KEY_0=http.https://github.com/.extraheader",
+		"GIT_CONFIG_VALUE_0=AUTHORIZATION: basic " + basic,
+	}
+}
+
 // CommitPushAndEnsureDraftPR commits local changes on the ticket branch, pushes to origin
-// when a remote exists, and creates/reuses a GitHub Draft PR if a GitHubToken is supplied.
+// using temporary GitHub token auth when configured, and creates/reuses a GitHub Draft PR.
 // It never merges pull requests automatically.
 func CommitPushAndEnsureDraftPR(ctx context.Context, spec SyncSpec) (SyncResult, error) {
 	var res SyncResult
-	if spec.RepoDir == "" || spec.Branch == "" {
-		return res, fmt.Errorf("repo dir and branch are required")
+	if spec.RepositoryDir == "" || spec.Branch == "" {
+		return res, fmt.Errorf("repository dir and branch are required")
 	}
 	if spec.BaseBranch == "" {
 		spec.BaseBranch = "main"
 	}
 
-	// 1. Stage and commit if there are dirty changes
-	statusOut, err := gitRun(ctx, spec.RepoDir, "status", "--porcelain")
+	statusOut, err := gitRun(ctx, spec.RepositoryDir, nil, "status", "--porcelain")
 	if err != nil {
 		return res, fmt.Errorf("git status: %w", err)
 	}
 	if strings.TrimSpace(statusOut) != "" {
-		if _, err := gitRun(ctx, spec.RepoDir, "add", "-A"); err != nil {
+		if _, err := gitRun(ctx, spec.RepositoryDir, nil, "add", "-A"); err != nil {
 			return res, fmt.Errorf("git add: %w", err)
 		}
 		msg := strings.TrimSpace(spec.CommitMessage)
 		if msg == "" {
 			msg = "chore: sofa stage update"
 		}
-		if _, err := gitRun(ctx, spec.RepoDir, "commit", "-m", msg); err != nil {
+		if _, err := gitRun(ctx, spec.RepositoryDir, nil, "commit", "-m", msg); err != nil {
 			return res, fmt.Errorf("git commit: %w", err)
 		}
 		res.Committed = true
 	}
 
-	// 2. Push only when a remote named origin exists and GitHubToken or local remote is configured
 	if spec.GitHubToken == "" {
 		return res, nil
 	}
 
-	if _, err := gitRun(ctx, spec.RepoDir, "push", "-u", "origin", spec.Branch); err != nil {
+	authEnv := GitHubAuthEnv(spec.GitHubToken)
+	if _, err := gitRun(ctx, spec.RepositoryDir, authEnv, "push", "-u", "origin", spec.Branch); err != nil {
 		return res, fmt.Errorf("git push: %w", err)
 	}
 	res.Pushed = true
 
-	// 3. Create or reuse a GitHub Draft PR (never merge)
-	owner, repo, ok := parseGitHubOwnerRepo(spec.RepositoryURL)
+	owner, name, ok := parseGitHubRepository(spec.RepositoryURL)
 	if !ok {
 		return res, nil
 	}
@@ -83,7 +108,16 @@ func CommitPushAndEnsureDraftPR(ctx context.Context, spec SyncSpec) (SyncResult,
 		apiBase = "https://api.github.com"
 	}
 
-	prURL, err := ensureDraftPR(ctx, apiBase, spec.GitHubToken, owner, repo, spec.Branch, spec.BaseBranch, spec.PRTitle, spec.PRBody)
+	prURL, err := ensureDraftPR(ctx, draftPRParams{
+		apiBase: apiBase,
+		token:   spec.GitHubToken,
+		owner:   owner,
+		name:    name,
+		head:    spec.Branch,
+		base:    spec.BaseBranch,
+		title:   spec.PRTitle,
+		body:    spec.PRBody,
+	})
 	if err != nil {
 		return res, err
 	}
@@ -91,17 +125,16 @@ func CommitPushAndEnsureDraftPR(ctx context.Context, spec SyncSpec) (SyncResult,
 	return res, nil
 }
 
-func ensureDraftPR(ctx context.Context, apiBase, token, owner, repo, head, base, title, body string) (string, error) {
+func ensureDraftPR(ctx context.Context, p draftPRParams) (string, error) {
 	client := &http.Client{Timeout: 10 * time.Second}
 
-	// Check for an existing open PR for this branch first (idempotency)
 	listURL := fmt.Sprintf("%s/repos/%s/%s/pulls?head=%s:%s&state=open",
-		apiBase, url.PathEscape(owner), url.PathEscape(repo), url.QueryEscape(owner), url.QueryEscape(head))
+		p.apiBase, url.PathEscape(p.owner), url.PathEscape(p.name), url.QueryEscape(p.owner), url.QueryEscape(p.head))
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, listURL, nil)
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+p.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	resp, err := client.Do(req)
 	if err != nil {
@@ -118,23 +151,23 @@ func ensureDraftPR(ctx context.Context, apiBase, token, owner, repo, head, base,
 		}
 	}
 
-	// Create Draft PR (draft: true — never auto-merged)
-	if strings.TrimSpace(title) == "" {
-		title = head
+	title := strings.TrimSpace(p.title)
+	if title == "" {
+		title = p.head
 	}
 	payload, _ := json.Marshal(map[string]any{
 		"title": title,
-		"body":  body,
-		"head":  head,
-		"base":  base,
+		"body":  p.body,
+		"head":  p.head,
+		"base":  p.base,
 		"draft": true,
 	})
-	createURL := fmt.Sprintf("%s/repos/%s/%s/pulls", apiBase, url.PathEscape(owner), url.PathEscape(repo))
+	createURL := fmt.Sprintf("%s/repos/%s/%s/pulls", p.apiBase, url.PathEscape(p.owner), url.PathEscape(p.name))
 	req, err = http.NewRequestWithContext(ctx, http.MethodPost, createURL, bytes.NewReader(payload))
 	if err != nil {
 		return "", err
 	}
-	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Authorization", "Bearer "+p.token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("Content-Type", "application/json")
 
@@ -156,8 +189,8 @@ func ensureDraftPR(ctx context.Context, apiBase, token, owner, repo, head, base,
 	return created.HTMLURL, nil
 }
 
-func parseGitHubOwnerRepo(repoURL string) (owner, repo string, ok bool) {
-	u := strings.TrimSpace(repoURL)
+func parseGitHubRepository(repositoryURL string) (owner, name string, ok bool) {
+	u := strings.TrimSpace(repositoryURL)
 	u = strings.TrimSuffix(u, ".git")
 	u = strings.TrimPrefix(u, "https://github.com/")
 	u = strings.TrimPrefix(u, "http://github.com/")
@@ -170,7 +203,7 @@ func parseGitHubOwnerRepo(repoURL string) (owner, repo string, ok bool) {
 	return parts[0], parts[1], true
 }
 
-func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
+func gitRun(ctx context.Context, dir string, extraEnv []string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(),
@@ -179,6 +212,7 @@ func gitRun(ctx context.Context, dir string, args ...string) (string, error) {
 		"GIT_COMMITTER_NAME=SoFa",
 		"GIT_COMMITTER_EMAIL=sofa@local",
 	)
+	cmd.Env = append(cmd.Env, extraEnv...)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))

@@ -36,9 +36,10 @@ type RerunStageSignal struct {
 type ArchiveTicketSignal struct{}
 
 type RunStageInput struct {
-	TicketID  string
-	Stage     board.Stage
-	SessionID string
+	TicketID       string
+	Stage          board.Stage
+	SessionID      string
+	TimeoutSeconds int
 }
 
 type RunStageResult struct {
@@ -93,6 +94,15 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 		var actFuture workflow.Future
 		var actCancel workflow.CancelFunc
 
+		cancelInFlight := func() {
+			if actCancel != nil && actFuture != nil {
+				actCancel()
+				_ = actFuture.Get(ctx, nil)
+				actFuture = nil
+				actCancel = nil
+			}
+		}
+
 		if shouldRun && currentStage != board.StageDraft {
 			runSeq++
 			shouldRun = false
@@ -100,8 +110,11 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 
 			actCtx, cancel := workflow.WithCancel(ctx)
 			actCancel = cancel
+			// StartToCloseTimeout is set generously (24h) because active execution
+			// timeout is tracked inside RunStage so it pauses while waiting_input (ADR-0003);
+			// HeartbeatTimeout enforces liveness continuously.
 			actOpts := workflow.ActivityOptions{
-				StartToCloseTimeout: time.Duration(timeoutSec) * time.Second,
+				StartToCloseTimeout: 24 * time.Hour,
 				HeartbeatTimeout:    time.Duration(heartbeatSec) * time.Second,
 				WaitForCancellation: true,
 				RetryPolicy: &temporal.RetryPolicy{
@@ -113,9 +126,10 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 			}
 			actCtx = workflow.WithActivityOptions(actCtx, actOpts)
 			actFuture = workflow.ExecuteActivity(actCtx, acts.RunStage, RunStageInput{
-				TicketID:  in.TicketID,
-				Stage:     currentStage,
-				SessionID: sessionID,
+				TicketID:       in.TicketID,
+				Stage:          currentStage,
+				SessionID:      sessionID,
+				TimeoutSeconds: timeoutSec,
 			})
 		}
 
@@ -136,12 +150,7 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 			sel.AddReceive(moveCh, func(c workflow.ReceiveChannel, _ bool) {
 				var sig StageMovedSignal
 				c.Receive(ctx, &sig)
-				if actCancel != nil && actFuture != nil {
-					actCancel()
-					_ = actFuture.Get(ctx, nil)
-					actFuture = nil
-					actCancel = nil
-				}
+				cancelInFlight()
 				currentStage = sig.Stage
 				if sig.TimeoutSeconds >= 30 {
 					timeoutSec = sig.TimeoutSeconds
@@ -152,12 +161,7 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 			sel.AddReceive(rerunCh, func(c workflow.ReceiveChannel, _ bool) {
 				var sig RerunStageSignal
 				c.Receive(ctx, &sig)
-				if actCancel != nil && actFuture != nil {
-					actCancel()
-					_ = actFuture.Get(ctx, nil)
-					actFuture = nil
-					actCancel = nil
-				}
+				cancelInFlight()
 				if sig.TimeoutSeconds >= 30 {
 					timeoutSec = sig.TimeoutSeconds
 				}
@@ -167,12 +171,7 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 			sel.AddReceive(archiveCh, func(c workflow.ReceiveChannel, _ bool) {
 				var sig ArchiveTicketSignal
 				c.Receive(ctx, &sig)
-				if actCancel != nil && actFuture != nil {
-					actCancel()
-					_ = actFuture.Get(ctx, nil)
-					actFuture = nil
-					actCancel = nil
-				}
+				cancelInFlight()
 				archived = true
 			})
 

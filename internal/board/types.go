@@ -235,38 +235,51 @@ type UpdateAgentProfileInput struct {
 	AllowedSecrets   *[]string `json:"allowed_secrets"`
 }
 
+type DeployTargetType string
+
+const (
+	DeployTargetSSH        DeployTargetType = "ssh"
+	DeployTargetLightsail  DeployTargetType = "lightsail"
+	DeployTargetDockerHost DeployTargetType = "docker-host"
+	DeployTargetCustom     DeployTargetType = "custom"
+)
+
+func (t DeployTargetType) Valid() bool {
+	switch t {
+	case DeployTargetSSH, DeployTargetLightsail, DeployTargetDockerHost, DeployTargetCustom:
+		return true
+	default:
+		return false
+	}
+}
+
 type DeployTarget struct {
-	ID                  string         `json:"id"`
-	Name                string         `json:"name"`
-	TargetType          string         `json:"target_type"`
-	Config              map[string]any `json:"config"`
-	Instructions        string         `json:"instructions"`
-	RequireConfirmation bool           `json:"require_confirmation"`
-	AllowedSecrets      []string       `json:"allowed_secrets"`
-	DefaultRepository   string         `json:"default_repository"`
-	CreatedAt           time.Time      `json:"created_at"`
-	UpdatedAt           time.Time      `json:"updated_at"`
+	ID                  string           `json:"id"`
+	Name                string           `json:"name"`
+	TargetType          DeployTargetType `json:"target_type"`
+	Config              map[string]any   `json:"config"`
+	Instructions        string           `json:"instructions"`
+	RequireConfirmation bool             `json:"require_confirmation"`
+	AllowedSecrets      []string         `json:"allowed_secrets"`
+	DefaultRepository   string           `json:"default_repository"`
+	CreatedAt           time.Time        `json:"created_at"`
+	UpdatedAt           time.Time        `json:"updated_at"`
 }
 
 type DeployTargetInput struct {
-	Name                string         `json:"name"`
-	TargetType          string         `json:"target_type"`
-	Config              map[string]any `json:"config"`
-	Instructions        string         `json:"instructions"`
-	RequireConfirmation *bool          `json:"require_confirmation"`
-	AllowedSecrets      []string       `json:"allowed_secrets"`
-	DefaultRepository   string         `json:"default_repository"`
+	Name                string           `json:"name"`
+	TargetType          DeployTargetType `json:"target_type"`
+	Config              map[string]any   `json:"config"`
+	Instructions        string           `json:"instructions"`
+	RequireConfirmation *bool            `json:"require_confirmation"`
+	AllowedSecrets      []string         `json:"allowed_secrets"`
+	DefaultRepository   string           `json:"default_repository"`
 }
 
 func (in *DeployTargetInput) NormalizeAndValidate() error {
 	in.Name = strings.TrimSpace(in.Name)
-	in.TargetType = strings.TrimSpace(in.TargetType)
-	switch in.TargetType {
-	case "ssh", "lightsail", "docker-host", "custom":
-	default:
-		return ErrInvalidInput
-	}
-	if in.Name == "" {
+	in.TargetType = DeployTargetType(strings.TrimSpace(string(in.TargetType)))
+	if !in.TargetType.Valid() || in.Name == "" {
 		return ErrInvalidInput
 	}
 	if in.Config == nil {
@@ -277,12 +290,54 @@ func (in *DeployTargetInput) NormalizeAndValidate() error {
 	return nil
 }
 
+type UpdateDeployTargetInput struct {
+	Name                *string           `json:"name"`
+	TargetType          *DeployTargetType `json:"target_type"`
+	Config              *map[string]any   `json:"config"`
+	Instructions        *string           `json:"instructions"`
+	RequireConfirmation *bool             `json:"require_confirmation"`
+	AllowedSecrets      *[]string         `json:"allowed_secrets"`
+	DefaultRepository   *string           `json:"default_repository"`
+}
+
+func SanitizeEnvName(name string) string {
+	var b strings.Builder
+	for _, r := range strings.ToUpper(name) {
+		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+	return b.String()
+}
+
+type FunctionalCheck struct {
+	Requirement string `json:"requirement"`
+	Passed      bool   `json:"passed"`
+	Notes       string `json:"notes,omitempty"`
+}
+
 type TestMetrics struct {
-	TestsPassed      int     `json:"tests_passed"`
-	TestsFailed      int     `json:"tests_failed"`
-	CodeCoveragePct  float64 `json:"code_coverage_pct"`
-	FunctionalPassed int     `json:"functional_passed"`
-	FunctionalTotal  int     `json:"functional_total"`
+	TestsPassed      int               `json:"tests_passed"`
+	TestsFailed      int               `json:"tests_failed"`
+	CodeCoveragePct  float64           `json:"code_coverage_pct"`
+	FunctionalPassed int               `json:"functional_passed"`
+	FunctionalTotal  int               `json:"functional_total"`
+	FunctionalChecks []FunctionalCheck `json:"functional_checks,omitempty"`
+}
+
+func (m *TestMetrics) Normalize() {
+	if len(m.FunctionalChecks) > 0 && m.FunctionalTotal == 0 {
+		m.FunctionalTotal = len(m.FunctionalChecks)
+		passed := 0
+		for _, fc := range m.FunctionalChecks {
+			if fc.Passed {
+				passed++
+			}
+		}
+		m.FunctionalPassed = passed
+	}
 }
 
 type Artifact struct {

@@ -210,3 +210,45 @@ func TestTicketWorkflowRetriesTransientFailureWithSameSessionIDAndCancelsOnMove(
 		t.Fatalf("expected Test stage to execute after cancelling Implement")
 	}
 }
+
+func TestTicketWorkflowInitialDraftWithImmediateMoveRunsOnce(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	var mu sync.Mutex
+	runs := 0
+	acts := &orchestrator.Activities{
+		RunStageFn: func(_ context.Context, _ orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+			mu.Lock()
+			runs++
+			mu.Unlock()
+			return orchestrator.RunStageResult{Status: board.StatusReady}, nil
+		},
+		CleanupWorkspaceFn: func(_ context.Context, _ string) error { return nil },
+	}
+	env.RegisterWorkflow(orchestrator.TicketWorkflow)
+	env.RegisterActivity(acts)
+
+	// Simulate SignalWithStartWorkflow: InitialStage=Draft + immediate StageMovedSignal(Design)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalStageMoved, orchestrator.StageMovedSignal{
+			Stage:          board.StageDesign,
+			TimeoutSeconds: 1800,
+		})
+	}, 0)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalArchiveTicket, orchestrator.ArchiveTicketSignal{})
+	}, 2*time.Second)
+
+	env.ExecuteWorkflow(orchestrator.TicketWorkflow, orchestrator.TicketWorkflowInput{
+		TicketID:       "ticket-single",
+		InitialStage:   board.StageDraft,
+		TimeoutSeconds: 1800,
+	})
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if runs != 1 {
+		t.Fatalf("expected exactly 1 stage run on SignalWithStart, got %d", runs)
+	}
+}

@@ -6,6 +6,7 @@ type RunSpec struct {
 	RunID        string
 	SessionID    string
 	SessionDir   string
+	LogFile      string
 	WorkDir      string
 	Provider     string
 	Model        string

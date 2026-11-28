@@ -23,6 +23,7 @@ import type {
   Priority,
   SofaAPI,
   Stage,
+  StageRun,
   TerminalTransport,
   Ticket,
   VaultStatus,
@@ -58,7 +59,7 @@ const STATUS_STYLES: Record<ExecutionStatus, string> = {
   cancelled: "bg-slate-700 text-slate-400",
 };
 
-function TicketCard({
+function TicketTile({
   ticket,
   onSelect,
   onOpenTerminal,
@@ -164,12 +165,17 @@ function BoardColumn({
   column,
   onSelectTicket,
   onOpenTerminal,
+  onOpenSettings,
 }: {
   column: Column;
   onSelectTicket: (ticket: Ticket) => void;
   onOpenTerminal: (ticket: Ticket) => void;
+  onOpenSettings: () => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.stage });
+  const runningCount = column.tickets.filter(
+    (t) => t.execution_status === "running" || t.execution_status === "waiting_input",
+  ).length;
 
   return (
     <section
@@ -187,7 +193,19 @@ function BoardColumn({
               {column.tickets.length}
             </span>
           </div>
-          <span className="text-[11px] text-slate-500">max {column.max_concurrency}</span>
+          <div className="flex items-center gap-1.5">
+            <span className="font-mono text-[11px] text-slate-500">
+              {runningCount}/{column.max_concurrency}
+            </span>
+            <button
+              type="button"
+              aria-label={`Configure ${column.name}`}
+              onClick={onOpenSettings}
+              className="text-slate-500 hover:text-slate-200"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
         {column.agent_profile_name && (
           <p className="truncate rounded bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
@@ -197,7 +215,7 @@ function BoardColumn({
       </header>
       <div className="flex flex-1 flex-col gap-2.5">
         {column.tickets.map((ticket) => (
-          <TicketCard
+          <TicketTile
             key={ticket.id}
             ticket={ticket}
             onSelect={onSelectTicket}
@@ -223,7 +241,7 @@ export default function App({
   const [createOpen, setCreateOpen] = useState(false);
 
   // Filters
-  const [repoFilter, setRepoFilter] = useState("");
+  const [repositoryFilter, setRepositoryFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "">("");
   const [statusFilter, setStatusFilter] = useState<ExecutionStatus | "">("");
@@ -239,6 +257,8 @@ export default function App({
   // Selected ticket detail modal
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
+  const [selectedRuns, setSelectedRuns] = useState<StageRun[]>([]);
+  const [terminalArtifacts, setTerminalArtifacts] = useState<Artifact[]>([]);
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editPriority, setEditPriority] = useState<Priority>("medium");
@@ -252,12 +272,12 @@ export default function App({
 
   const activeFilter: BoardFilter = useMemo(
     () => ({
-      repository: repoFilter.trim() || undefined,
+      repository: repositoryFilter.trim() || undefined,
       tag: tagFilter.trim() || undefined,
       priority: priorityFilter || undefined,
       status: statusFilter || undefined,
     }),
-    [repoFilter, tagFilter, priorityFilter, statusFilter],
+    [repositoryFilter, tagFilter, priorityFilter, statusFilter],
   );
 
   const refreshBoard = useCallback(async () => {
@@ -329,7 +349,7 @@ export default function App({
     return Array.from(set).sort();
   }, [board]);
 
-  const knownRepos = useMemo(() => {
+  const knownRepositories = useMemo(() => {
     const set = new Set<string>();
     for (const col of board?.columns ?? []) {
       for (const t of col.tickets) {
@@ -348,8 +368,18 @@ export default function App({
     setEditTagsText(ticket.tags.join(", "));
     setEditDeployTargetId(ticket.deploy_target_id ?? "");
     setSelectedArtifacts([]);
+    setSelectedRuns([]);
     void api.listArtifacts(ticket.id).then(setSelectedArtifacts).catch(() => {});
+    void api.listTicketRuns(ticket.id).then(setSelectedRuns).catch(() => {});
   };
+
+  useEffect(() => {
+    if (!terminalTicketId) {
+      setTerminalArtifacts([]);
+      return;
+    }
+    void api.listArtifacts(terminalTicketId).then(setTerminalArtifacts).catch(() => {});
+  }, [api, terminalTicketId, board]);
 
   const terminalTicket = useMemo(() => {
     if (!terminalTicketId || !board) return null;
@@ -444,19 +474,28 @@ export default function App({
           <span className="rounded bg-indigo-500/15 px-2 py-0.5 text-xs font-medium text-indigo-300">
             Software Factory
           </span>
+          <a
+            href="http://127.0.0.1:8233"
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 rounded border border-slate-800 px-2 py-0.5 text-xs text-slate-400 hover:border-slate-600 hover:text-slate-200"
+          >
+            <ExternalLink className="h-3 w-3" />
+            Temporal UI
+          </a>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <input
             aria-label="Filter by repository"
             list="sofa-repo-options"
-            value={repoFilter}
-            onChange={(e) => setRepoFilter(e.target.value)}
+            value={repositoryFilter}
+            onChange={(e) => setRepositoryFilter(e.target.value)}
             placeholder="Repository..."
             className="w-44 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500"
           />
           <datalist id="sofa-repo-options">
-            {knownRepos.map((repo) => (
+            {knownRepositories.map((repo) => (
               <option key={repo} value={repo} />
             ))}
           </datalist>
@@ -658,6 +697,7 @@ export default function App({
                   column={column}
                   onSelectTicket={openTicketDetail}
                   onOpenTerminal={(t) => setTerminalTicketId(t.id)}
+                  onOpenSettings={() => setView("settings")}
                 />
               ))}
             </div>
@@ -670,6 +710,7 @@ export default function App({
       {view === "board" && terminalTicket && (
         <TerminalDrawer
           ticket={terminalTicket}
+          artifacts={terminalArtifacts}
           transport={terminalTransport}
           onRerun={handleRerunTicket}
           onClose={() => setTerminalTicketId(null)}
@@ -762,10 +803,30 @@ export default function App({
                   id="ticket-repo"
                   value={repository}
                   onChange={(e) => setRepository(e.target.value)}
-                  placeholder="https://github.com/owner/repo"
+                  placeholder="https://github.com/owner/repository"
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                 />
               </div>
+              {deployTargets.length > 0 && (
+                <div>
+                  <label htmlFor="ticket-deploy-target" className="block text-xs font-medium text-slate-300">
+                    Deploy Target
+                  </label>
+                  <select
+                    id="ticket-deploy-target"
+                    value={createDeployTargetId}
+                    onChange={(e) => setCreateDeployTargetId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="">None</option>
+                    {deployTargets.map((dt) => (
+                      <option key={dt.id} value={dt.id}>
+                        {dt.name} ({dt.target_type})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -911,6 +972,26 @@ export default function App({
                   ))}
                 </select>
               </div>
+              {selectedRuns.length > 0 && (
+                <div className="space-y-1.5 border-t border-slate-800 pt-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    Stage Runs ({selectedRuns.length})
+                  </h3>
+                  <div className="max-h-28 space-y-1 overflow-y-auto text-xs">
+                    {selectedRuns.map((run) => (
+                      <div
+                        key={run.id}
+                        className="flex items-center justify-between rounded bg-slate-950/70 px-2.5 py-1 text-slate-300"
+                      >
+                        <span className="uppercase">{run.stage}</span>
+                        <span className="font-mono text-slate-400">
+                          {run.status} · {run.tokens_in} in / {run.tokens_out} out
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
               {selectedArtifacts.length > 0 && (
                 <div className="space-y-2 border-t border-slate-800 pt-3">
                   <div className="flex items-center justify-between">

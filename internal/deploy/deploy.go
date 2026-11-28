@@ -25,7 +25,7 @@ func PrepareRuntime(ctx context.Context, target board.DeployTarget, fetch Secret
 	rt := Runtime{
 		Env: map[string]string{
 			"SOFA_DEPLOY_TARGET":      target.Name,
-			"SOFA_DEPLOY_TARGET_TYPE": target.TargetType,
+			"SOFA_DEPLOY_TARGET_TYPE": string(target.TargetType),
 		},
 	}
 
@@ -71,7 +71,7 @@ func PrepareRuntime(ctx context.Context, target board.DeployTarget, fetch Secret
 				rt.Env["SOFA_SSH_KEY_PATH"] = f.Name()
 				rt.Env["GIT_SSH_COMMAND"] = fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new", f.Name())
 			} else {
-				rt.Env["SOFA_SECRET_"+sanitizeEnvName(name)] = val
+				rt.Env["SOFA_SECRET_"+board.SanitizeEnvName(name)] = val
 			}
 		}
 	}
@@ -98,16 +98,4 @@ func PrepareRuntime(ctx context.Context, target board.DeployTarget, fetch Secret
 
 func looksLikePrivateKey(v string) bool {
 	return strings.Contains(v, "PRIVATE KEY-----")
-}
-
-func sanitizeEnvName(name string) string {
-	var b strings.Builder
-	for _, r := range strings.ToUpper(name) {
-		if (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	return b.String()
 }

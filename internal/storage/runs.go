@@ -36,6 +36,11 @@ func (s *Store) GetColumnByID(ctx context.Context, id string) (board.Column, err
 	return c, nil
 }
 
+func (s *Store) SetTicketExecutionStatus(ctx context.Context, ticketID string, status board.ExecutionStatus) error {
+	_, err := s.pool.Exec(ctx, `UPDATE tickets SET execution_status = $2, updated_at = now() WHERE id = $1`, ticketID, string(status))
+	return err
+}
+
 func (s *Store) CreateStageRun(ctx context.Context, ticketID string, stage board.Stage, profileID *string, sessionID string) (board.StageRun, error) {
 	var r board.StageRun
 	var stageKey, status string

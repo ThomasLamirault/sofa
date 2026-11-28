@@ -12,6 +12,15 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/board"
 )
 
+const (
+	ArtifactDesign         = "design.md"
+	ArtifactImplementation = "implementation.md"
+	ArtifactTestReport     = "test-report.md"
+	ArtifactTestMetrics    = "test-metrics.json"
+	ArtifactDeployReport   = "deploy-report.md"
+	ArtifactFinalReport    = "final-report.md"
+)
+
 func (s *Server) registerDeliveryRoutes() {
 	s.mux.HandleFunc("GET /api/tickets/{id}/artifacts", s.handleListArtifacts)
 	s.mux.HandleFunc("GET /api/tickets/{id}/report", s.handleTicketReport)
@@ -172,9 +181,10 @@ func (s *Server) indexRunArtifacts(ctx context.Context, ticketID, runID string, 
 		}
 		_, _ = s.store.SaveArtifact(ctx, ticketID, runID, stage, kind, fullPath, string(raw))
 
-		if kind == "test-metrics.json" {
+		if kind == ArtifactTestMetrics {
 			var metrics board.TestMetrics
 			if err := json.Unmarshal(raw, &metrics); err == nil {
+				metrics.Normalize()
 				_ = s.store.UpdateTicketDelivery(ctx, ticketID, "", "", &metrics)
 				s.events.publish("ticket.updated", map[string]any{"id": ticketID, "test_metrics": metrics})
 			}

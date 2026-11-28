@@ -1,0 +1,410 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/deploy"
+	"github.com/ThomasLamirault/SoFa/internal/gitops"
+	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
+	"github.com/ThomasLamirault/SoFa/internal/runner"
+	"go.temporal.io/sdk/activity"
+)
+
+func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil || s.runner == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "runner not configured"})
+		return
+	}
+	ticketID := r.PathValue("id")
+	if s.orchestrator != nil {
+		t, err := s.store.GetTicket(r.Context(), ticketID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if t.ArchivedAt != nil {
+			writeStoreError(w, board.ErrArchived)
+			return
+		}
+		col, err := s.store.GetColumnByID(r.Context(), t.ColumnID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if err := s.orchestrator.OnRerun(r.Context(), t, col.TimeoutSeconds); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
+		return
+	}
+	run, _, err := s.startTicketRun(r.Context(), ticketID, "")
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, run)
+}
+
+// ExecuteStageRun runs a Ticket Stage inside a Temporal Activity: persists queued status,
+// acquires a column priority slot, prepares the isolated Git workspace, sends heartbeats
+// continuously, pauses active-execution timeout while waiting_input (ADR-0003), releases
+// the slot once the turn reaches ready (keeping the PTY session interactive), and cancels
+// cleanly on Temporal cancellation.
+func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+	t, err := s.store.GetTicket(ctx, in.TicketID)
+	if err != nil {
+		return orchestrator.RunStageResult{}, err
+	}
+	col, err := s.store.GetColumnByID(ctx, t.ColumnID)
+	if err != nil {
+		return orchestrator.RunStageResult{}, err
+	}
+
+	_ = s.store.SetTicketExecutionStatus(ctx, t.ID, board.StatusQueued)
+	s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusQueued})
+
+	release, err := s.scheduler.Acquire(ctx, col.ID, col.MaxConcurrency, t.Priority, t.ColumnEnteredAt)
+	if err != nil {
+		return orchestrator.RunStageResult{Status: board.StatusCancelled}, err
+	}
+	defer release()
+
+	run, active, err := s.startTicketRun(ctx, in.TicketID, in.SessionID)
+	if err != nil {
+		return orchestrator.RunStageResult{Status: board.StatusFailed}, err
+	}
+	if active == nil {
+		return orchestrator.RunStageResult{Status: run.Status, RunID: run.ID}, nil
+	}
+
+	timeoutLimit := time.Duration(in.TimeoutSeconds) * time.Second
+	if timeoutLimit < 30*time.Second {
+		timeoutLimit = time.Duration(col.TimeoutSeconds) * time.Second
+	}
+	if timeoutLimit < 30*time.Second {
+		timeoutLimit = 30 * time.Minute
+	}
+
+	waitCh := make(chan error, 1)
+	go func() {
+		waitCh <- active.session.Wait()
+	}()
+
+	var activeElapsed time.Duration
+	lastTick := time.Now()
+	heartbeatTicks := 0
+
+	ticker := time.NewTicker(1 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case status := <-active.turnDoneCh:
+			// Turn reached ready/failed via bridge callback; keep PTY alive for post-turn chat while freeing slot.
+			if status == board.StatusFailed {
+				return orchestrator.RunStageResult{Status: board.StatusFailed, RunID: run.ID}, errors.New("stage run failed")
+			}
+			return orchestrator.RunStageResult{Status: status, RunID: run.ID}, nil
+
+		case waitErr := <-waitCh:
+			if active.isCancelled() {
+				return orchestrator.RunStageResult{Status: board.StatusCancelled, RunID: run.ID}, ctx.Err()
+			}
+			if waitErr != nil {
+				return orchestrator.RunStageResult{Status: board.StatusFailed, RunID: run.ID}, waitErr
+			}
+			return orchestrator.RunStageResult{Status: board.StatusReady, RunID: run.ID}, nil
+
+		case now := <-ticker.C:
+			dt := now.Sub(lastTick)
+			lastTick = now
+			heartbeatTicks++
+			if heartbeatTicks%3 == 0 {
+				activity.RecordHeartbeat(ctx, run.ID)
+			}
+			// Pause active-execution timeout countdown while waiting for human input (ADR-0003).
+			if !active.isWaitingInput() {
+				activeElapsed += dt
+				if activeElapsed >= timeoutLimit {
+					active.markCancelled()
+					_ = active.session.Stop()
+					_, _ = s.store.UpdateStageRun(context.Background(), run.ID, board.StatusFailed, 0, 0, "stage execution timeout", true)
+					s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusFailed})
+					return orchestrator.RunStageResult{Status: board.StatusFailed, RunID: run.ID}, errors.New("stage execution timeout")
+				}
+			}
+
+		case <-ctx.Done():
+			active.markCancelled()
+			_ = active.session.Stop()
+			_, _ = s.store.UpdateStageRun(context.Background(), run.ID, board.StatusCancelled, 0, 0, "cancelled", true)
+			s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusCancelled})
+			return orchestrator.RunStageResult{Status: board.StatusCancelled, RunID: run.ID}, ctx.Err()
+		}
+	}
+}
+
+func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string) (board.StageRun, *activeSession, error) {
+	t, err := s.store.GetTicket(ctx, ticketID)
+	if err != nil {
+		return board.StageRun{}, nil, err
+	}
+	if t.ArchivedAt != nil {
+		return board.StageRun{}, nil, board.ErrArchived
+	}
+	if t.Stage == board.StageDraft {
+		return board.StageRun{}, nil, board.ErrInvalidInput
+	}
+
+	col, err := s.store.GetColumnByID(ctx, t.ColumnID)
+	if err != nil {
+		return board.StageRun{}, nil, err
+	}
+
+	var profile board.AgentProfile
+	if col.AgentProfileID != nil {
+		profile, err = s.store.GetAgentProfile(ctx, *col.AgentProfileID)
+		if err != nil {
+			return board.StageRun{}, nil, err
+		}
+	}
+
+	s.stopTicketSession(ticketID)
+
+	if sessionID == "" {
+		sessionID = randomHex(16)
+	}
+	run, err := s.store.CreateStageRun(ctx, t.ID, t.Stage, col.AgentProfileID, sessionID)
+	if err != nil {
+		return board.StageRun{}, nil, err
+	}
+
+	env := map[string]string{
+		"SOFA_TICKET_ID": t.ID,
+		"SOFA_STAGE":     string(t.Stage),
+		"SOFA_RUN_ID":    run.ID,
+	}
+
+	var secretValues []string
+	var githubToken string
+	if s.vault != nil {
+		secretNames := append([]string{}, profile.AllowedSecrets...)
+		if profile.APIKeySecretName != "" {
+			secretNames = append(secretNames, profile.APIKeySecretName)
+		}
+		for _, name := range secretNames {
+			val, err := s.vault.GetSecret(ctx, name)
+			if err != nil || val == "" {
+				continue
+			}
+			secretValues = append(secretValues, val)
+			env["SOFA_SECRET_"+board.SanitizeEnvName(name)] = val
+			if name == profile.APIKeySecretName {
+				if apiVar := providerAPIKeyEnv(profile.Provider); apiVar != "" {
+					env[apiVar] = val
+				}
+			}
+			if strings.Contains(strings.ToLower(name), "github") {
+				githubToken = val
+			}
+		}
+	}
+
+	ws, err := s.workspaces.Prepare(ctx, t.ID, t.Title, t.Repository, gitops.GitHubAuthEnv(githubToken))
+	if err != nil {
+		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
+		return board.StageRun{}, nil, err
+	}
+	_ = s.store.UpdateTicketDelivery(ctx, t.ID, ws.Branch, "", nil)
+
+	artifactDir, err := s.workspaces.RunArtifactDir(t.ID, run.ID)
+	if err != nil {
+		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
+		return board.StageRun{}, nil, err
+	}
+
+	latestArtifacts, _ := s.store.LatestArtifactsByKind(ctx, t.ID)
+
+	// Deterministic Go fallback on Done when no AgentProfile is assigned
+	if t.Stage == board.StageDone && col.AgentProfileID == nil {
+		runs, _ := s.store.ListStageRuns(ctx, t.ID)
+		freshTicket, _ := s.store.GetTicket(ctx, t.ID)
+		report := buildDeterministicFinalReport(freshTicket, latestArtifacts, runs)
+		reportPath := filepath.Join(artifactDir, ArtifactFinalReport)
+		_ = os.WriteFile(reportPath, []byte(report), 0o644)
+		_, _ = s.store.SaveArtifact(ctx, t.ID, run.ID, board.StageDone, ArtifactFinalReport, reportPath, report)
+		updatedRun, _ := s.store.UpdateStageRun(ctx, run.ID, board.StatusReady, 0, 0, "", true)
+		s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusReady})
+		return updatedRun, nil, nil
+	}
+
+	bridgeToken := randomHex(24)
+	s.terminals.mu.Lock()
+	s.terminals.bridgeTokens[run.ID] = bridgeEntry{ticketID: t.ID, token: bridgeToken}
+	s.terminals.mu.Unlock()
+
+	env["SOFA_ARTIFACTS_DIR"] = artifactDir
+	env["SOFA_BRANCH"] = ws.Branch
+	env["SOFA_BRIDGE_URL"] = fmt.Sprintf("%s/api/internal/runs/%s/events", s.getBridgeBaseURL(), run.ID)
+	env["SOFA_BRIDGE_TOKEN"] = bridgeToken
+
+	deployCleanup := func() {}
+	var deployPrompt string
+	if t.Stage == board.StageDeploy && t.DeployTargetID != nil && *t.DeployTargetID != "" {
+		if target, dtErr := s.store.GetDeployTarget(ctx, *t.DeployTargetID); dtErr == nil {
+			var fetcher deploy.SecretFetcher
+			if s.vault != nil {
+				fetcher = s.vault.GetSecret
+			}
+			if rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher); rtErr == nil {
+				deployCleanup = cleanup
+				deployPrompt = rt.PromptContext
+				for k, v := range rt.Env {
+					env[k] = v
+				}
+				secretValues = append(secretValues, rt.SecretValues...)
+			}
+		}
+	}
+
+	var sysPromptParts []string
+	if def := defaultStagePrompt(t.Stage); def != "" {
+		sysPromptParts = append(sysPromptParts, def)
+	}
+	if col.StagePrompt != "" {
+		sysPromptParts = append(sysPromptParts, col.StagePrompt)
+	}
+	if profile.SystemPrompt != "" {
+		sysPromptParts = append(sysPromptParts, profile.SystemPrompt)
+	}
+	if deployPrompt != "" {
+		sysPromptParts = append(sysPromptParts, deployPrompt)
+	}
+
+	var initialBuilder strings.Builder
+	fmt.Fprintf(&initialBuilder, "Ticket: %s\nStage: %s\nRepository: %s\nBranch: %s\nArtifactsDir: %s\n\n%s",
+		t.Title, t.Stage, t.Repository, ws.Branch, artifactDir, t.Description)
+	if handoff := buildStageHandoffContext(t.Stage, latestArtifacts); handoff != "" {
+		fmt.Fprintf(&initialBuilder, "\n\n%s", handoff)
+	}
+
+	logFilePath := filepath.Join(filepath.Dir(artifactDir), "terminal.log")
+	sess, err := s.runner.Start(context.Background(), runner.RunSpec{
+		RunID:        run.ID,
+		SessionID:    sessionID,
+		SessionDir:   s.workspaces.SessionsDir(t.ID),
+		LogFile:      logFilePath,
+		WorkDir:      ws.RepoDir,
+		Provider:     profile.Provider,
+		Model:        profile.Model,
+		BaseURL:      profile.BaseURL,
+		Thinking:     profile.ThinkingLevel,
+		Skills:       profile.SelectedSkills,
+		SystemPrompt: strings.Join(sysPromptParts, "\n\n"),
+		InitialInput: initialBuilder.String(),
+		Env:          env,
+		SecretValues: secretValues,
+	})
+	if err != nil {
+		deployCleanup()
+		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
+		return board.StageRun{}, nil, err
+	}
+
+	active := &activeSession{
+		runID:       run.ID,
+		ticketID:    t.ID,
+		stage:       t.Stage,
+		artifactDir: artifactDir,
+		repoDir:     ws.RepoDir,
+		repoURL:     t.Repository,
+		branch:      ws.Branch,
+		githubToken: githubToken,
+		tokenBudget: profile.TokenBudget,
+		session:     sess,
+		turnDoneCh:  make(chan board.ExecutionStatus, 1),
+	}
+
+	s.terminals.mu.Lock()
+	s.terminals.sessions[t.ID] = active
+	s.terminals.mu.Unlock()
+
+	s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusRunning})
+
+	go func() {
+		defer deployCleanup()
+		waitErr := sess.Wait()
+		bg := context.Background()
+		s.finalizeArtifactsAndGitOps(bg, active)
+
+		if active.isCancelled() {
+			return
+		}
+		if waitErr != nil {
+			_, _ = s.store.UpdateStageRun(bg, run.ID, board.StatusFailed, 0, 0, waitErr.Error(), true)
+			s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusFailed})
+		}
+	}()
+
+	return run, active, nil
+}
+
+func (s *Server) finalizeArtifactsAndGitOps(ctx context.Context, active *activeSession) {
+	active.mu.Lock()
+	if active.artifactsSaved {
+		active.mu.Unlock()
+		return
+	}
+	active.artifactsSaved = true
+	active.mu.Unlock()
+
+	s.indexRunArtifacts(ctx, active.ticketID, active.runID, active.stage, active.artifactDir)
+
+	// Per ARCHITECTURE.md §5: commit, push, and Draft PR run on Implement stage only.
+	if active.stage == board.StageImplement && active.repoURL != "" {
+		t, err := s.store.GetTicket(ctx, active.ticketID)
+		if err != nil {
+			return
+		}
+		if syncRes, err := gitops.CommitPushAndEnsureDraftPR(ctx, gitops.SyncSpec{
+			RepositoryDir: active.repoDir,
+			Branch:        active.branch,
+			RepositoryURL: active.repoURL,
+			CommitMessage: fmt.Sprintf("sofa(implement): %s", t.Title),
+			PRTitle:       t.Title,
+			PRBody:        t.Description,
+			GitHubToken:   active.githubToken,
+		}); err == nil && syncRes.PRURL != "" {
+			_ = s.store.UpdateTicketDelivery(ctx, active.ticketID, active.branch, syncRes.PRURL, nil)
+			s.events.publish("ticket.updated", map[string]any{"id": active.ticketID, "pr_url": syncRes.PRURL})
+		}
+	}
+}
+
+func providerAPIKeyEnv(provider string) string {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "anthropic":
+		return "ANTHROPIC_API_KEY"
+	case "openai":
+		return "OPENAI_API_KEY"
+	case "google", "gemini":
+		return "GEMINI_API_KEY"
+	case "openrouter":
+		return "OPENROUTER_API_KEY"
+	case "mistral":
+		return "MISTRAL_API_KEY"
+	case "groq":
+		return "GROQ_API_KEY"
+	default:
+		return ""
+	}
+}

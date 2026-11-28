@@ -36,6 +36,7 @@ printf 'ECHO:%s\n' "$line"
 
 	workDir := t.TempDir()
 	sessionDir := filepath.Join(t.TempDir(), "sessions")
+	logFile := filepath.Join(t.TempDir(), "terminal.log")
 	bridgePath := filepath.Join(t.TempDir(), "pi-sofa-bridge.ts")
 	_ = os.WriteFile(bridgePath, []byte("// bridge"), 0o644)
 
@@ -51,6 +52,7 @@ printf 'ECHO:%s\n' "$line"
 		RunID:        "run-123",
 		SessionID:    "sess-abc",
 		SessionDir:   sessionDir,
+		LogFile:      logFile,
 		WorkDir:      workDir,
 		Provider:     "ollama",
 		Model:        "qwen2.5-coder:32b",
@@ -147,5 +149,14 @@ printf 'ECHO:%s\n' "$line"
 	}
 	if !strings.Contains(string(modelsRaw), "http://127.0.0.1:11434/v1") {
 		t.Fatalf("expected Ollama OpenAI-compatible baseUrl in models.json, got %s", modelsRaw)
+	}
+
+	// Verify redacted PTY log was persisted to disk with zero secret leaks
+	logRaw, err := os.ReadFile(logFile)
+	if err != nil {
+		t.Fatalf("expected persisted PTY log file at %s: %v", logFile, err)
+	}
+	if strings.Contains(string(logRaw), "sk-top-secret-999") || !strings.Contains(string(logRaw), "[REDACTED]") {
+		t.Fatalf("expected redacted persisted log, got %q", string(logRaw))
 	}
 }

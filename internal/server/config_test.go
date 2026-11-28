@@ -326,6 +326,13 @@ func TestAgentProfilesDeployTargetsAndColumnAssignment(t *testing.T) {
 	if target.ID == "" || target.Name != "prod-lightsail" {
 		t.Fatalf("unexpected deploy target: %s", raw)
 	}
+	code, raw = doJSON(http.MethodPatch, "/api/deploy-targets/"+target.ID, map[string]any{
+		"require_confirmation": false,
+		"instructions":         "Updated deploy instructions",
+	})
+	if code != http.StatusOK || !bytes.Contains(raw, []byte(`"require_confirmation":false`)) {
+		t.Fatalf("PATCH /api/deploy-targets expected 200 with updated confirmation, got %d: %s", code, raw)
+	}
 
 	// 3. Assign the Agent Profile to the Design column by ID and set prompt/concurrency/timeout
 	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)

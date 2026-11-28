@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
 import { RotateCcw, Send, Terminal as TerminalIcon, X } from "lucide-react";
-import type { TerminalConnection, TerminalTransport, Ticket } from "./types";
+import type { Artifact, TerminalConnection, TerminalTransport, Ticket } from "./types";
 
 interface TerminalDrawerProps {
   ticket: Ticket;
+  artifacts?: Artifact[];
   transport: TerminalTransport;
   onRerun: (ticket: Ticket) => Promise<void>;
   onClose: () => void;
@@ -12,6 +13,7 @@ interface TerminalDrawerProps {
 
 export function TerminalDrawer({
   ticket,
+  artifacts = [],
   transport,
   onRerun,
   onClose,
@@ -21,6 +23,12 @@ export function TerminalDrawer({
   const [logText, setLogText] = useState("");
   const [lineInput, setLineInput] = useState("");
   const [xtermReady, setXtermReady] = useState(false);
+  const [activeTab, setActiveTab] = useState<string>("terminal");
+  const [heightPx, setHeightPx] = useState(288);
+
+  useEffect(() => {
+    setActiveTab("terminal");
+  }, [ticket.id]);
 
   useEffect(() => {
     setLogText("");
@@ -82,6 +90,22 @@ export function TerminalDrawer({
     };
   }, [ticket.id, transport]);
 
+  const handleResizeStart = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = heightPx;
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(600, Math.max(180, startH + (startY - ev.clientY)));
+      setHeightPx(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (!lineInput) return;
@@ -89,13 +113,31 @@ export function TerminalDrawer({
     setLineInput("");
   };
 
+  // Deduplicate latest artifact per kind for quick tabs
+  const latestByKind = new Map<string, Artifact>();
+  for (const art of artifacts) {
+    if (!latestByKind.has(art.kind)) {
+      latestByKind.set(art.kind, art);
+    }
+  }
+  const artifactTabs = Array.from(latestByKind.values());
+  const selectedArtifact = activeTab !== "terminal" ? latestByKind.get(activeTab) : undefined;
+
   return (
     <section
       aria-label="Interactive Terminal"
-      className="flex h-72 flex-col border-t border-slate-800 bg-slate-950"
+      style={{ height: `${heightPx}px` }}
+      className="flex flex-col border-t border-slate-800 bg-slate-950"
     >
-      <header className="flex items-center justify-between border-b border-slate-800 bg-slate-900/80 px-4 py-2">
-        <div className="flex items-center gap-2.5 text-xs">
+      <div
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize terminal drawer"
+        onMouseDown={handleResizeStart}
+        className="h-1.5 w-full cursor-row-resize bg-slate-900 hover:bg-indigo-500/40"
+      />
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/80 px-4 py-1.5">
+        <div className="flex flex-wrap items-center gap-2 text-xs">
           <TerminalIcon className="h-4 w-4 text-indigo-400" />
           <span className="font-semibold text-white">{ticket.title}</span>
           <span className="rounded bg-slate-800 px-1.5 py-0.5 uppercase text-slate-300">
@@ -104,6 +146,33 @@ export function TerminalDrawer({
           <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-indigo-300">
             {ticket.execution_status}
           </span>
+          <div className="ml-2 flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setActiveTab("terminal")}
+              className={`rounded px-2 py-0.5 text-[11px] ${
+                activeTab === "terminal"
+                  ? "bg-indigo-600 text-white"
+                  : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+              }`}
+            >
+              PTY
+            </button>
+            {artifactTabs.map((art) => (
+              <button
+                key={art.kind}
+                type="button"
+                onClick={() => setActiveTab(art.kind)}
+                className={`rounded px-2 py-0.5 text-[11px] ${
+                  activeTab === art.kind
+                    ? "bg-indigo-600 text-white"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                {art.kind}
+              </button>
+            ))}
+          </div>
         </div>
         <div className="flex items-center gap-2">
           {ticket.stage !== "draft" && (
@@ -128,33 +197,43 @@ export function TerminalDrawer({
       </header>
 
       <div className="relative flex-1 overflow-hidden">
-        <div ref={containerRef} className={xtermReady ? "h-full w-full p-2" : "hidden"} />
-        {!xtermReady && (
+        <div
+          ref={containerRef}
+          className={activeTab === "terminal" && xtermReady ? "h-full w-full p-2" : "hidden"}
+        />
+        {activeTab === "terminal" && !xtermReady && (
           <pre className="h-full w-full overflow-y-auto p-3 font-mono text-xs text-slate-200 whitespace-pre-wrap">
             {logText || "[SoFa] Connected. Waiting for agent output..."}
           </pre>
         )}
+        {selectedArtifact && (
+          <pre className="h-full w-full overflow-y-auto p-3 font-mono text-xs text-slate-200 whitespace-pre-wrap">
+            {selectedArtifact.content}
+          </pre>
+        )}
       </div>
 
-      <form
-        onSubmit={handleSend}
-        className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/60 px-3 py-2"
-      >
-        <input
-          aria-label="Terminal input"
-          value={lineInput}
-          onChange={(e) => setLineInput(e.target.value)}
-          placeholder="Answer agent question or send input..."
-          className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1 text-xs font-mono text-white placeholder:text-slate-500"
-        />
-        <button
-          type="submit"
-          className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+      {activeTab === "terminal" && (
+        <form
+          onSubmit={handleSend}
+          className="flex items-center gap-2 border-t border-slate-800 bg-slate-900/60 px-3 py-2"
         >
-          <Send className="h-3.5 w-3.5" />
-          Send
-        </button>
-      </form>
+          <input
+            aria-label="Terminal input"
+            value={lineInput}
+            onChange={(e) => setLineInput(e.target.value)}
+            placeholder="Answer agent question or send input..."
+            className="flex-1 rounded-md border border-slate-700 bg-slate-950 px-3 py-1 text-xs font-mono text-white placeholder:text-slate-500"
+          />
+          <button
+            type="submit"
+            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+          >
+            <Send className="h-3.5 w-3.5" />
+            Send
+          </button>
+        </form>
+      )}
     </section>
   );
 }

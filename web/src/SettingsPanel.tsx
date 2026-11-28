@@ -68,7 +68,7 @@ export function SettingsPanel({
   const [targetUser, setTargetUser] = useState("");
   const [targetInstructions, setTargetInstructions] = useState("");
   const [targetConfirm, setTargetConfirm] = useState(true);
-  const [targetDefaultRepo, setTargetDefaultRepo] = useState("");
+  const [targetDefaultRepository, setTargetDefaultRepository] = useState("");
   const [targetSecrets, setTargetSecrets] = useState<string[]>([]);
 
   const loadAll = useCallback(async () => {
@@ -205,13 +205,13 @@ export function SettingsPanel({
         instructions: targetInstructions,
         require_confirmation: targetConfirm,
         allowed_secrets: targetSecrets,
-        default_repository: targetDefaultRepo,
+        default_repository: targetDefaultRepository,
       });
       setTargetName("");
       setTargetHost("");
       setTargetUser("");
       setTargetInstructions("");
-      setTargetDefaultRepo("");
+      setTargetDefaultRepository("");
       setTargetSecrets([]);
       await loadAll();
     } catch (err) {
@@ -544,6 +544,20 @@ export function SettingsPanel({
                       className="ml-2 w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
                     />
                   </label>
+                  <label className="text-xs text-slate-300">
+                    Timeout (s)
+                    <input
+                      type="number"
+                      min={30}
+                      defaultValue={col.timeout_seconds}
+                      onBlur={(e) =>
+                        void api
+                          .updateColumn(col.id, { timeout_seconds: Number(e.target.value) || 1800 })
+                          .then(onRefreshBoard)
+                      }
+                      className="ml-2 w-20 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                    />
+                  </label>
                 </div>
               </div>
               <textarea
@@ -616,6 +630,16 @@ export function SettingsPanel({
               </div>
             </div>
             <div>
+              <label htmlFor="dt-default-repo" className="block text-xs text-slate-300">Default Repository</label>
+              <input
+                id="dt-default-repo"
+                value={targetDefaultRepository}
+                onChange={(e) => setTargetDefaultRepository(e.target.value)}
+                placeholder="https://github.com/owner/repository"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              />
+            </div>
+            <div>
               <label htmlFor="dt-instructions" className="block text-xs text-slate-300">Build & Deploy Instructions</label>
               <textarea
                 id="dt-instructions"
@@ -625,6 +649,26 @@ export function SettingsPanel({
                 className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
               />
             </div>
+            {secrets.length > 0 && (
+              <div>
+                <span className="block text-xs font-medium text-slate-300 mb-1">Allowed Vault Secrets</span>
+                <div className="flex flex-wrap gap-2">
+                  {secrets.map((sec) => (
+                    <label
+                      key={sec}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={targetSecrets.includes(sec)}
+                        onChange={() => setTargetSecrets((cur) => toggleItem(cur, sec))}
+                      />
+                      {sec}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
             <div className="flex flex-wrap items-center justify-between gap-3">
               <label className="inline-flex items-center gap-2 text-xs text-slate-300">
                 <input
@@ -699,7 +743,7 @@ export function SettingsPanel({
 
             {initResult && (
               <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 text-xs text-amber-200 space-y-1">
-                <p className="font-semibold">Save these credentials now (shown once):</p>
+                <p className="font-semibold">Save these Vault keys now (shown once):</p>
                 <p>Unseal Key: <code className="select-all">{initResult.unseal_key}</code></p>
                 <p>Root Token: <code className="select-all">{initResult.root_token}</code></p>
               </div>

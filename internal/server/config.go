@@ -15,6 +15,7 @@ func (s *Server) registerConfigRoutes() {
 
 	s.mux.HandleFunc("GET /api/deploy-targets", s.handleListDeployTargets)
 	s.mux.HandleFunc("POST /api/deploy-targets", s.handleCreateDeployTarget)
+	s.mux.HandleFunc("PATCH /api/deploy-targets/{id}", s.handleUpdateDeployTarget)
 	s.mux.HandleFunc("DELETE /api/deploy-targets/{id}", s.handleDeleteDeployTarget)
 
 	s.mux.HandleFunc("PATCH /api/columns/{id}", s.handleUpdateColumn)
@@ -110,6 +111,24 @@ func (s *Server) handleCreateDeployTarget(w http.ResponseWriter, r *http.Request
 		return
 	}
 	writeJSON(w, http.StatusCreated, item)
+}
+
+func (s *Server) handleUpdateDeployTarget(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	var in board.UpdateDeployTargetInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	item, err := s.store.UpdateDeployTarget(r.Context(), r.PathValue("id"), in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
 }
 
 func (s *Server) handleDeleteDeployTarget(w http.ResponseWriter, r *http.Request) {

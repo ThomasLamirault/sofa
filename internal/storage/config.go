@@ -212,9 +212,10 @@ func (s *Store) DeleteAgentProfile(ctx context.Context, id string) error {
 
 func scanDeployTarget(row pgx.Row) (board.DeployTarget, error) {
 	var dt board.DeployTarget
+	var targetTypeStr string
 	var cfgRaw, secretsRaw []byte
 	err := row.Scan(
-		&dt.ID, &dt.Name, &dt.TargetType, &cfgRaw, &dt.Instructions,
+		&dt.ID, &dt.Name, &targetTypeStr, &cfgRaw, &dt.Instructions,
 		&dt.RequireConfirmation, &secretsRaw, &dt.DefaultRepository,
 		&dt.CreatedAt, &dt.UpdatedAt,
 	)
@@ -224,6 +225,7 @@ func scanDeployTarget(row pgx.Row) (board.DeployTarget, error) {
 		}
 		return board.DeployTarget{}, err
 	}
+	dt.TargetType = board.DeployTargetType(targetTypeStr)
 	if err := json.Unmarshal(cfgRaw, &dt.Config); err != nil || dt.Config == nil {
 		dt.Config = map[string]any{}
 	}
@@ -248,7 +250,61 @@ func (s *Store) CreateDeployTarget(ctx context.Context, in board.DeployTargetInp
 		 (name, target_type, config, instructions, require_confirmation, allowed_secrets, default_repository)
 		 VALUES ($1, $2, $3, $4, $5, $6, $7)
 		 RETURNING id, name, target_type, config, instructions, require_confirmation, allowed_secrets, default_repository, created_at, updated_at`,
-		in.Name, in.TargetType, cfgRaw, in.Instructions, reqConfirm, secretsRaw, in.DefaultRepository,
+		in.Name, string(in.TargetType), cfgRaw, in.Instructions, reqConfirm, secretsRaw, in.DefaultRepository,
+	)
+	return scanDeployTarget(row)
+}
+
+func (s *Store) UpdateDeployTarget(ctx context.Context, id string, in board.UpdateDeployTargetInput) (board.DeployTarget, error) {
+	cur, err := s.GetDeployTarget(ctx, id)
+	if err != nil {
+		return board.DeployTarget{}, err
+	}
+	reqConfirm := cur.RequireConfirmation
+	merged := board.DeployTargetInput{
+		Name:                cur.Name,
+		TargetType:          cur.TargetType,
+		Config:              cur.Config,
+		Instructions:        cur.Instructions,
+		RequireConfirmation: &reqConfirm,
+		AllowedSecrets:      cur.AllowedSecrets,
+		DefaultRepository:   cur.DefaultRepository,
+	}
+	if in.Name != nil {
+		merged.Name = *in.Name
+	}
+	if in.TargetType != nil {
+		merged.TargetType = *in.TargetType
+	}
+	if in.Config != nil {
+		merged.Config = *in.Config
+	}
+	if in.Instructions != nil {
+		merged.Instructions = *in.Instructions
+	}
+	if in.RequireConfirmation != nil {
+		reqConfirm = *in.RequireConfirmation
+		merged.RequireConfirmation = &reqConfirm
+	}
+	if in.AllowedSecrets != nil {
+		merged.AllowedSecrets = *in.AllowedSecrets
+	}
+	if in.DefaultRepository != nil {
+		merged.DefaultRepository = *in.DefaultRepository
+	}
+	if err := merged.NormalizeAndValidate(); err != nil {
+		return board.DeployTarget{}, err
+	}
+	cfgRaw, _ := json.Marshal(merged.Config)
+	secretsRaw, _ := json.Marshal(merged.AllowedSecrets)
+	row := s.pool.QueryRow(ctx,
+		`UPDATE deploy_targets
+		 SET name = $2, target_type = $3, config = $4, instructions = $5,
+		     require_confirmation = $6, allowed_secrets = $7, default_repository = $8, updated_at = now()
+		 WHERE id = $1
+		 RETURNING id, name, target_type, config, instructions, require_confirmation, allowed_secrets, default_repository, created_at, updated_at`,
+		id, merged.Name, string(merged.TargetType), cfgRaw, merged.Instructions,
+		*merged.RequireConfirmation, secretsRaw, merged.DefaultRepository,
 	)
 	return scanDeployTarget(row)
 }
@@ -286,28 +342,10 @@ func (s *Store) DeleteDeployTarget(ctx context.Context, id string) error {
 }
 
 func (s *Store) UpdateColumn(ctx context.Context, id string, in board.UpdateColumnInput) (board.Column, error) {
-	var cur board.Column
-	var stageKey string
-	err := s.pool.QueryRow(ctx,
-		`SELECT c.id, c.board_id, c.stage_key, c.name, c.position,
-		        c.agent_profile_id, COALESCE(ap.name, ''), c.stage_prompt,
-		        c.max_concurrency, c.timeout_seconds
-		 FROM columns c
-		 LEFT JOIN agent_profiles ap ON ap.id = c.agent_profile_id
-		 WHERE c.id = $1`,
-		id,
-	).Scan(
-		&cur.ID, &cur.BoardID, &stageKey, &cur.Name, &cur.Position,
-		&cur.AgentProfileID, &cur.AgentProfileName, &cur.StagePrompt,
-		&cur.MaxConcurrency, &cur.TimeoutSeconds,
-	)
+	cur, err := s.GetColumnByID(ctx, id)
 	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return board.Column{}, board.ErrNotFound
-		}
 		return board.Column{}, err
 	}
-	cur.Stage = board.Stage(stageKey)
 
 	if in.ClearProfile {
 		cur.AgentProfileID = nil
@@ -344,24 +382,5 @@ func (s *Store) UpdateColumn(ctx context.Context, id string, in board.UpdateColu
 		return board.Column{}, fmt.Errorf("update column: %w", err)
 	}
 
-	var updated board.Column
-	err = s.pool.QueryRow(ctx,
-		`SELECT c.id, c.board_id, c.stage_key, c.name, c.position,
-		        c.agent_profile_id, COALESCE(ap.name, ''), c.stage_prompt,
-		        c.max_concurrency, c.timeout_seconds
-		 FROM columns c
-		 LEFT JOIN agent_profiles ap ON ap.id = c.agent_profile_id
-		 WHERE c.id = $1`,
-		id,
-	).Scan(
-		&updated.ID, &updated.BoardID, &stageKey, &updated.Name, &updated.Position,
-		&updated.AgentProfileID, &updated.AgentProfileName, &updated.StagePrompt,
-		&updated.MaxConcurrency, &updated.TimeoutSeconds,
-	)
-	if err != nil {
-		return board.Column{}, err
-	}
-	updated.Stage = board.Stage(stageKey)
-	updated.Tickets = []board.Ticket{}
-	return updated, nil
+	return s.GetColumnByID(ctx, id)
 }

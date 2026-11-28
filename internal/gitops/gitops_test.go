@@ -108,7 +108,7 @@ func TestCommitPushAndEnsureDraftPRIsIdempotentAndNeverMerges(t *testing.T) {
 
 	ctx := context.Background()
 	res, err := gitops.CommitPushAndEnsureDraftPR(ctx, gitops.SyncSpec{
-		RepoDir:       workRepo,
+		RepositoryDir: workRepo,
 		Branch:        "sofa/t1-add-auth",
 		BaseBranch:    "main",
 		RepositoryURL: "https://github.com/ThomasLamirault/demo.git",
@@ -142,7 +142,7 @@ func TestCommitPushAndEnsureDraftPRIsIdempotentAndNeverMerges(t *testing.T) {
 		t.Fatal(err)
 	}
 	res2, err := gitops.CommitPushAndEnsureDraftPR(ctx, gitops.SyncSpec{
-		RepoDir:       workRepo,
+		RepositoryDir: workRepo,
 		Branch:        "sofa/t1-add-auth",
 		BaseBranch:    "main",
 		RepositoryURL: "https://github.com/ThomasLamirault/demo.git",
@@ -164,7 +164,7 @@ func TestCommitPushAndEnsureDraftPRIsIdempotentAndNeverMerges(t *testing.T) {
 		t.Fatal(err)
 	}
 	resLocal, err := gitops.CommitPushAndEnsureDraftPR(ctx, gitops.SyncSpec{
-		RepoDir:       workRepo,
+		RepositoryDir: workRepo,
 		Branch:        "sofa/t1-add-auth",
 		BaseBranch:    "main",
 		CommitMessage: "chore: local note",

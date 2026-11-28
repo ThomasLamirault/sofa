@@ -76,9 +76,19 @@ func (d *PiDriver) Start(ctx context.Context, spec RunSpec) (Session, error) {
 		return nil, fmt.Errorf("start pty: %w", err)
 	}
 
+	var logFile *os.File
+	if spec.LogFile != "" {
+		if err := os.MkdirAll(filepath.Dir(spec.LogFile), 0o755); err == nil {
+			if f, fErr := os.OpenFile(spec.LogFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); fErr == nil {
+				logFile = f
+			}
+		}
+	}
+
 	sess := &ptySession{
 		cmd:      cmd,
 		ptmx:     ptmx,
+		logFile:  logFile,
 		agentDir: agentDir,
 		redactor: NewSecretRedactor(spec.SecretValues),
 		subs:     make(map[chan []byte]struct{}),
@@ -163,6 +173,7 @@ func writeCustomProviderModels(agentDir string, spec RunSpec) error {
 type ptySession struct {
 	cmd      *exec.Cmd
 	ptmx     *os.File
+	logFile  *os.File
 	agentDir string
 	redactor *SecretRedactor
 
@@ -179,6 +190,9 @@ func (s *ptySession) pump() {
 	defer func() {
 		if flushed := s.redactor.Flush(); len(flushed) > 0 {
 			s.broadcast(flushed)
+		}
+		if s.logFile != nil {
+			_ = s.logFile.Close()
 		}
 		_ = s.ptmx.Close()
 		s.waitErr = s.cmd.Wait()
@@ -216,6 +230,9 @@ func (s *ptySession) broadcast(data []byte) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.logFile != nil {
+		_, _ = s.logFile.Write(data)
+	}
 	s.history = append(s.history, data...)
 	if len(s.history) > maxHistoryBytes {
 		s.history = append([]byte(nil), s.history[len(s.history)-maxHistoryBytes:]...)

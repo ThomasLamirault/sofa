@@ -35,6 +35,7 @@ func (o *TemporalOrchestrator) OnStageMoved(ctx context.Context, ticket board.Ti
 		ID:        WorkflowIDForTicket(ticket.ID),
 		TaskQueue: TaskQueue,
 	}
+	// Pass InitialStage=StageDraft so the bundled StageMoved signal triggers exactly one StageRun.
 	_, err := o.client.SignalWithStartWorkflow(
 		ctx,
 		WorkflowIDForTicket(ticket.ID),
@@ -47,7 +48,7 @@ func (o *TemporalOrchestrator) OnStageMoved(ctx context.Context, ticket board.Ti
 		TicketWorkflow,
 		TicketWorkflowInput{
 			TicketID:       ticket.ID,
-			InitialStage:   ticket.Stage,
+			InitialStage:   board.StageDraft,
 			TimeoutSeconds: timeoutSeconds,
 		},
 	)
@@ -65,13 +66,16 @@ func (o *TemporalOrchestrator) OnRerun(ctx context.Context, ticket board.Ticket,
 	_, err := o.client.SignalWithStartWorkflow(
 		ctx,
 		WorkflowIDForTicket(ticket.ID),
-		SignalRerunStage,
-		RerunStageSignal{TimeoutSeconds: timeoutSeconds},
+		SignalStageMoved,
+		StageMovedSignal{
+			Stage:          ticket.Stage,
+			TimeoutSeconds: timeoutSeconds,
+		},
 		opts,
 		TicketWorkflow,
 		TicketWorkflowInput{
 			TicketID:       ticket.ID,
-			InitialStage:   ticket.Stage,
+			InitialStage:   board.StageDraft,
 			TimeoutSeconds: timeoutSeconds,
 		},
 	)
