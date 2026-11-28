@@ -8,14 +8,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/coder/websocket"
+	"go.temporal.io/sdk/activity"
 )
 
 type activeSession struct {
@@ -69,13 +70,44 @@ func (s *Server) getBridgeBaseURL() string {
 	return "http://127.0.0.1:8080"
 }
 
+func (s *Server) stopTicketSession(ticketID string) {
+	s.terminals.mu.Lock()
+	prev := s.terminals.sessions[ticketID]
+	s.terminals.mu.Unlock()
+	if prev != nil {
+		_ = prev.session.Stop()
+	}
+}
+
 func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.runner == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "runner not configured"})
 		return
 	}
 	ticketID := r.PathValue("id")
-	run, err := s.startTicketRun(r.Context(), ticketID)
+	if s.orchestrator != nil {
+		t, err := s.store.GetTicket(r.Context(), ticketID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if t.ArchivedAt != nil {
+			writeStoreError(w, board.ErrArchived)
+			return
+		}
+		col, err := s.store.GetColumnByID(r.Context(), t.ColumnID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if err := s.orchestrator.OnRerun(r.Context(), t, col.TimeoutSeconds); err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
+		return
+	}
+	run, _, err := s.startTicketRun(r.Context(), ticketID, "")
 	if err != nil {
 		writeStoreError(w, err)
 		return
@@ -83,43 +115,102 @@ func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, run)
 }
 
-func (s *Server) startTicketRun(ctx context.Context, ticketID string) (board.StageRun, error) {
+// ExecuteStageRun runs a Ticket Stage inside a Temporal Activity: acquires a column
+// priority slot, prepares the isolated Git workspace, streams heartbeats during execution
+// (including waiting_input), and stops cleanly on Temporal cancellation.
+func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+	t, err := s.store.GetTicket(ctx, in.TicketID)
+	if err != nil {
+		return orchestrator.RunStageResult{}, err
+	}
+	col, err := s.store.GetColumnByID(ctx, t.ColumnID)
+	if err != nil {
+		return orchestrator.RunStageResult{}, err
+	}
+
+	// Mark queued while waiting for a column concurrency slot
+	s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusQueued})
+	release, err := s.scheduler.Acquire(ctx, col.ID, col.MaxConcurrency, t.Priority, t.ColumnEnteredAt)
+	if err != nil {
+		return orchestrator.RunStageResult{Status: board.StatusCancelled}, err
+	}
+	defer release()
+
+	run, sess, err := s.startTicketRun(ctx, in.TicketID, in.SessionID)
+	if err != nil {
+		return orchestrator.RunStageResult{Status: board.StatusFailed}, err
+	}
+
+	doneCh := make(chan error, 1)
+	go func() {
+		doneCh <- sess.Wait()
+	}()
+
+	ticker := time.NewTicker(3 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case waitErr := <-doneCh:
+			if waitErr != nil {
+				return orchestrator.RunStageResult{Status: board.StatusFailed, RunID: run.ID}, waitErr
+			}
+			return orchestrator.RunStageResult{Status: board.StatusReady, RunID: run.ID}, nil
+		case <-ticker.C:
+			activity.RecordHeartbeat(ctx, run.ID)
+		case <-ctx.Done():
+			_ = sess.Stop()
+			_, _ = s.store.UpdateStageRun(context.Background(), run.ID, board.StatusCancelled, 0, 0, "cancelled", true)
+			s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusCancelled})
+			return orchestrator.RunStageResult{Status: board.StatusCancelled, RunID: run.ID}, ctx.Err()
+		}
+	}
+}
+
+func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string) (board.StageRun, runner.Session, error) {
 	t, err := s.store.GetTicket(ctx, ticketID)
 	if err != nil {
-		return board.StageRun{}, err
+		return board.StageRun{}, nil, err
 	}
 	if t.ArchivedAt != nil {
-		return board.StageRun{}, board.ErrArchived
+		return board.StageRun{}, nil, board.ErrArchived
 	}
 	if t.Stage == board.StageDraft {
-		return board.StageRun{}, board.ErrInvalidInput
+		return board.StageRun{}, nil, board.ErrInvalidInput
 	}
 
 	col, err := s.store.GetColumnByID(ctx, t.ColumnID)
 	if err != nil {
-		return board.StageRun{}, err
+		return board.StageRun{}, nil, err
 	}
 
 	var profile board.AgentProfile
 	if col.AgentProfileID != nil {
 		profile, err = s.store.GetAgentProfile(ctx, *col.AgentProfileID)
 		if err != nil {
-			return board.StageRun{}, err
+			return board.StageRun{}, nil, err
 		}
 	}
 
 	// Stop previous session on this ticket if still alive
-	s.terminals.mu.Lock()
-	prev := s.terminals.sessions[ticketID]
-	s.terminals.mu.Unlock()
-	if prev != nil {
-		_ = prev.session.Stop()
-	}
+	s.stopTicketSession(ticketID)
 
-	sessionID := randomHex(16)
+	if sessionID == "" {
+		sessionID = randomHex(16)
+	}
 	run, err := s.store.CreateStageRun(ctx, t.ID, t.Stage, col.AgentProfileID, sessionID)
 	if err != nil {
-		return board.StageRun{}, err
+		return board.StageRun{}, nil, err
+	}
+
+	ws, err := s.workspaces.Prepare(ctx, t.ID, t.Title, t.Repository, nil)
+	if err != nil {
+		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
+		return board.StageRun{}, nil, err
+	}
+	artifactDir, err := s.workspaces.RunArtifactDir(t.ID, run.ID)
+	if err != nil {
+		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
+		return board.StageRun{}, nil, err
 	}
 
 	bridgeToken := randomHex(24)
@@ -128,11 +219,13 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID string) (board.Sta
 	s.terminals.mu.Unlock()
 
 	env := map[string]string{
-		"SOFA_TICKET_ID":    t.ID,
-		"SOFA_STAGE":        string(t.Stage),
-		"SOFA_RUN_ID":       run.ID,
-		"SOFA_BRIDGE_URL":   fmt.Sprintf("%s/api/internal/runs/%s/events", s.getBridgeBaseURL(), run.ID),
-		"SOFA_BRIDGE_TOKEN": bridgeToken,
+		"SOFA_TICKET_ID":     t.ID,
+		"SOFA_STAGE":         string(t.Stage),
+		"SOFA_RUN_ID":        run.ID,
+		"SOFA_ARTIFACTS_DIR": artifactDir,
+		"SOFA_BRANCH":        ws.Branch,
+		"SOFA_BRIDGE_URL":    fmt.Sprintf("%s/api/internal/runs/%s/events", s.getBridgeBaseURL(), run.ID),
+		"SOFA_BRIDGE_TOKEN":  bridgeToken,
 	}
 
 	var secretValues []string
@@ -157,12 +250,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID string) (board.Sta
 		}
 	}
 
-	dataDir := s.dataDir
-	if dataDir == "" {
-		home, _ := os.UserHomeDir()
-		dataDir = filepath.Join(home, ".sofa")
-	}
-	sessionDir := filepath.Join(dataDir, "tickets", t.ID, "sessions")
+	sessionDir := s.workspaces.SessionsDir(t.ID)
 
 	var sysPromptParts []string
 	if col.StagePrompt != "" {
@@ -172,13 +260,14 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID string) (board.Sta
 		sysPromptParts = append(sysPromptParts, profile.SystemPrompt)
 	}
 
-	initialPrompt := fmt.Sprintf("Ticket: %s\nStage: %s\nRepository: %s\n\n%s", t.Title, t.Stage, t.Repository, t.Description)
+	initialPrompt := fmt.Sprintf("Ticket: %s\nStage: %s\nRepository: %s\nBranch: %s\nArtifactsDir: %s\n\n%s",
+		t.Title, t.Stage, t.Repository, ws.Branch, artifactDir, t.Description)
 
 	sess, err := s.runner.Start(context.Background(), runner.RunSpec{
 		RunID:        run.ID,
 		SessionID:    sessionID,
 		SessionDir:   sessionDir,
-		WorkDir:      "",
+		WorkDir:      ws.RepoDir,
 		Provider:     profile.Provider,
 		Model:        profile.Model,
 		BaseURL:      profile.BaseURL,
@@ -191,7 +280,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID string) (board.Sta
 	})
 	if err != nil {
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
-		return board.StageRun{}, err
+		return board.StageRun{}, nil, err
 	}
 
 	s.terminals.mu.Lock()
@@ -208,7 +297,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID string) (board.Sta
 		}
 	}()
 
-	return run, nil
+	return run, sess, nil
 }
 
 func (s *Server) handleListTicketRuns(w http.ResponseWriter, r *http.Request) {

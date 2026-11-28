@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -10,27 +11,40 @@ import (
 	"sync"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"github.com/ThomasLamirault/SoFa/internal/vault"
+	"github.com/ThomasLamirault/SoFa/internal/workspace"
 )
 
+type StageOrchestrator interface {
+	OnStageMoved(ctx context.Context, ticket board.Ticket, timeoutSeconds int) error
+	OnRerun(ctx context.Context, ticket board.Ticket, timeoutSeconds int) error
+	OnArchive(ctx context.Context, ticketID string) error
+}
+
 type Config struct {
-	Store    *storage.Store
-	Vault    *vault.Client
-	Runner   runner.AgentRunner
-	DataDir  string
-	StaticFS fs.FS
+	Store        *storage.Store
+	Vault        *vault.Client
+	Runner       runner.AgentRunner
+	Workspaces   *workspace.Manager
+	Orchestrator StageOrchestrator
+	DataDir      string
+	StaticFS     fs.FS
 }
 
 type Server struct {
-	mux       *http.ServeMux
-	store     *storage.Store
-	vault     *vault.Client
-	runner    runner.AgentRunner
-	dataDir   string
-	events    *eventBroker
-	terminals *terminalManager
+	mux          *http.ServeMux
+	store        *storage.Store
+	vault        *vault.Client
+	runner       runner.AgentRunner
+	workspaces   *workspace.Manager
+	orchestrator StageOrchestrator
+	scheduler    *orchestrator.PriorityScheduler
+	dataDir      string
+	events       *eventBroker
+	terminals    *terminalManager
 
 	bridgeMu      sync.RWMutex
 	bridgeBaseURL string
@@ -38,14 +52,21 @@ type Server struct {
 
 func New(cfg Config) *Server {
 	mux := http.NewServeMux()
+	ws := cfg.Workspaces
+	if ws == nil {
+		ws = workspace.NewManager(cfg.DataDir)
+	}
 	s := &Server{
-		mux:       mux,
-		store:     cfg.Store,
-		vault:     cfg.Vault,
-		runner:    cfg.Runner,
-		dataDir:   cfg.DataDir,
-		events:    newEventBroker(),
-		terminals: newTerminalManager(),
+		mux:          mux,
+		store:        cfg.Store,
+		vault:        cfg.Vault,
+		runner:       cfg.Runner,
+		workspaces:   ws,
+		orchestrator: cfg.Orchestrator,
+		scheduler:    orchestrator.NewPriorityScheduler(),
+		dataDir:      cfg.DataDir,
+		events:       newEventBroker(),
+		terminals:    newTerminalManager(),
 	}
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/board", s.handleGetBoard)
@@ -175,6 +196,11 @@ func (s *Server) handleMoveTicket(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	if s.orchestrator != nil {
+		if col, colErr := s.store.GetColumnByID(r.Context(), t.ColumnID); colErr == nil {
+			_ = s.orchestrator.OnStageMoved(r.Context(), t, col.TimeoutSeconds)
+		}
+	}
 	s.events.publish("ticket.moved", t)
 	writeJSON(w, http.StatusOK, t)
 }
@@ -189,6 +215,12 @@ func (s *Server) handleArchiveTicket(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	s.stopTicketSession(id)
+	if s.orchestrator != nil {
+		_ = s.orchestrator.OnArchive(r.Context(), id)
+	} else if s.workspaces != nil {
+		_ = s.workspaces.CleanupWorkspace(id)
 	}
 	s.events.publish("ticket.archived", t)
 	writeJSON(w, http.StatusOK, t)

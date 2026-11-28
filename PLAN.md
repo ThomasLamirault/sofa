@@ -65,14 +65,14 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 **Objectif** : fiabiliser tout le cycle d'exécution avec Temporal, les priorités et l'isolation Git par ticket.
 
-- [ ] Gestionnaire de workspaces Git (`internal/workspace`) : clone ou `git worktree` isolé par ticket, création de la branche `sofa/<id>-<slug>`, préparation du dossier d'artefacts `~/.sofa/tickets/<id>/artifacts/`.
-- [ ] Worker Temporal et `TicketWorkflow` long-running (`internal/orchestrator`) :
-  - Signals `StageMoved`, `RerunStage`, `CancelStage`,
+- [x] Gestionnaire de workspaces Git (`internal/workspace`) : clone isolé par ticket, création de la branche `sofa/<id>-<slug>`, réutilisation à travers les étapes et réouverture depuis `Done`, préparation du dossier d'artefacts `~/.sofa/tickets/<id>/runs/<run-id>/artifacts/`, nettoyage workspace à l'archivage.
+- [x] Worker Temporal et `TicketWorkflow` long-running (`internal/orchestrator`) :
+  - Signals `StageMoved`, `RerunStage`, `ArchiveTicket`,
   - Acquisition/libération de slots de concurrence par colonne selon la priorité (`High > Medium > Low` puis FIFO, non-préemptif),
-  - `RunStageActivity` avec heartbeats continus (suspension du timeout pendant `waiting_input`),
+  - `RunStage` Activity avec heartbeats continus (suspension du timeout pendant `waiting_input`),
   - Politique de retries sur erreurs techniques avec reprise de session `pi` (`--session-id`),
-  - Annulation propre lors d'un drag-and-drop en cours d'exécution.
-- [ ] Tests de workflows avec la suite de tests Temporal Go (`testsuite.WorkflowTestSuite`).
+  - Annulation propre lors d'un drag-and-drop ou archivage en cours d'exécution.
+- [x] Tests de workflows avec la suite de tests Temporal Go (`testsuite.WorkflowTestSuite`).
 
 **Critère de validation** : empiler 3 tickets de priorités différentes dans une colonne à concurrence 1, vérifier l'ordre d'exécution, simuler un crash process (retry + reprise de session) et un déplacement manuel en cours de run (annulation propre).
 

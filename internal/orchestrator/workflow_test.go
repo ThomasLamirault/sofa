@@ -1,0 +1,212 @@
+package orchestrator_test
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
+	"go.temporal.io/sdk/activity"
+	"go.temporal.io/sdk/testsuite"
+)
+
+func TestTicketWorkflowManualTransitionsReopenFromDoneAndArchive(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	var mu sync.Mutex
+	var executed []orchestrator.RunStageInput
+	cleanedTickets := []string{}
+
+	acts := &orchestrator.Activities{
+		RunStageFn: func(_ context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+			mu.Lock()
+			executed = append(executed, in)
+			mu.Unlock()
+			return orchestrator.RunStageResult{Status: board.StatusReady}, nil
+		},
+		CleanupWorkspaceFn: func(_ context.Context, ticketID string) error {
+			mu.Lock()
+			cleanedTickets = append(cleanedTickets, ticketID)
+			mu.Unlock()
+			return nil
+		},
+	}
+
+	env.RegisterWorkflow(orchestrator.TicketWorkflow)
+	env.RegisterActivity(acts)
+
+	// Schedule manual user signals:
+	// 1. Starts in Design -> waits (never auto-moves!)
+	// 2. Move to Done -> runs Done and stays alive
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalStageMoved, orchestrator.StageMovedSignal{
+			Stage:          board.StageDone,
+			TimeoutSeconds: 1800,
+		})
+	}, 2*time.Second)
+
+	// 3. Reopen from Done back into Implement
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalStageMoved, orchestrator.StageMovedSignal{
+			Stage:          board.StageImplement,
+			TimeoutSeconds: 1800,
+		})
+	}, 4*time.Second)
+
+	// 4. Rerun inside Implement -> fresh SessionID
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalRerunStage, orchestrator.RerunStageSignal{
+			TimeoutSeconds: 1800,
+		})
+	}, 6*time.Second)
+
+	// 5. Archive from Implement -> cleans workspace and terminates workflow
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalArchiveTicket, orchestrator.ArchiveTicketSignal{})
+	}, 8*time.Second)
+
+	env.ExecuteWorkflow(orchestrator.TicketWorkflow, orchestrator.TicketWorkflowInput{
+		TicketID:       "ticket-42",
+		InitialStage:   board.StageDesign,
+		TimeoutSeconds: 1800,
+	})
+
+	if !env.IsWorkflowCompleted() {
+		t.Fatalf("expected workflow to complete after archive signal")
+	}
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("unexpected workflow error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+
+	wantStages := []board.Stage{
+		board.StageDesign,
+		board.StageDone,
+		board.StageImplement,
+		board.StageImplement,
+	}
+	if len(executed) != len(wantStages) {
+		t.Fatalf("expected %d stage runs, got %d: %+v", len(wantStages), len(executed), executed)
+	}
+	for i, want := range wantStages {
+		if executed[i].Stage != want {
+			t.Fatalf("run %d stage mismatch: got %q, want %q", i, executed[i].Stage, want)
+		}
+	}
+	// Rerun in Implement must allocate a fresh SessionID
+	if executed[2].SessionID == executed[3].SessionID {
+		t.Fatalf("expected rerun to use a fresh SessionID, both were %q", executed[2].SessionID)
+	}
+	// CleanupWorkspace must have been called on archive
+	if len(cleanedTickets) != 1 || cleanedTickets[0] != "ticket-42" {
+		t.Fatalf("expected workspace cleanup for ticket-42, got %v", cleanedTickets)
+	}
+}
+
+func TestTicketWorkflowRetriesTransientFailureWithSameSessionIDAndCancelsOnMove(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	var mu sync.Mutex
+	var designSessions []string
+	var cancelledImplement bool
+	var ranTest bool
+
+	acts := &orchestrator.Activities{
+		RunStageFn: func(ctx context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+			switch in.Stage {
+			case board.StageDesign:
+				mu.Lock()
+				designSessions = append(designSessions, in.SessionID)
+				attempt := len(designSessions)
+				mu.Unlock()
+				if attempt == 1 {
+					return orchestrator.RunStageResult{}, errors.New("transient process crash")
+				}
+				return orchestrator.RunStageResult{Status: board.StatusReady}, nil
+
+			case board.StageImplement:
+				// Simulate long-running activity heartbeating until cancelled by Temporal
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						mu.Lock()
+						cancelledImplement = true
+						mu.Unlock()
+						return orchestrator.RunStageResult{Status: board.StatusCancelled}, ctx.Err()
+					case <-ticker.C:
+						activity.RecordHeartbeat(ctx, "working")
+					}
+				}
+
+			case board.StageTest:
+				mu.Lock()
+				ranTest = true
+				mu.Unlock()
+				return orchestrator.RunStageResult{Status: board.StatusReady}, nil
+			}
+			return orchestrator.RunStageResult{Status: board.StatusReady}, nil
+		},
+		CleanupWorkspaceFn: func(_ context.Context, _ string) error {
+			return nil
+		},
+	}
+
+	env.RegisterWorkflow(orchestrator.TicketWorkflow)
+	env.RegisterActivity(acts)
+
+	// Move into Implement after Design retries and succeeds
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalStageMoved, orchestrator.StageMovedSignal{
+			Stage:          board.StageImplement,
+			TimeoutSeconds: 1800,
+		})
+	}, 5*time.Second)
+
+	// Drag out of Implement mid-run into Test -> cancels Implement activity cleanly
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalStageMoved, orchestrator.StageMovedSignal{
+			Stage:          board.StageTest,
+			TimeoutSeconds: 1800,
+		})
+	}, 7*time.Second)
+
+	// Archive to complete workflow
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalArchiveTicket, orchestrator.ArchiveTicketSignal{})
+	}, 10*time.Second)
+
+	env.ExecuteWorkflow(orchestrator.TicketWorkflow, orchestrator.TicketWorkflowInput{
+		TicketID:         "ticket-99",
+		InitialStage:     board.StageDesign,
+		TimeoutSeconds:   1800,
+		HeartbeatSeconds: 1,
+	})
+
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("unexpected workflow error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(designSessions) != 2 {
+		t.Fatalf("expected 2 attempts for Design retry, got %d", len(designSessions))
+	}
+	if designSessions[0] == "" || designSessions[0] != designSessions[1] {
+		t.Fatalf("expected retry to reuse same SessionID, got %v", designSessions)
+	}
+	if !cancelledImplement {
+		t.Fatalf("expected in-flight Implement activity to be cancelled on manual move")
+	}
+	if !ranTest {
+		t.Fatalf("expected Test stage to execute after cancelling Implement")
+	}
+}
