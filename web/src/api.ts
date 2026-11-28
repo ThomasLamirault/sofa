@@ -239,11 +239,26 @@ export const wsTerminalTransport: TerminalTransport = {
   connect(ticketId: string, onData: (chunk: string) => void): TerminalConnection {
     const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${proto}//${window.location.host}/ws/tickets/${encodeURIComponent(ticketId)}/terminal`);
+    ws.binaryType = "arraybuffer";
+    const decoder = new TextDecoder("utf-8");
+    let pendingResize: { rows: number; cols: number } | null = null;
+
+    ws.onopen = () => {
+      if (pendingResize) {
+        ws.send(JSON.stringify({ type: "resize", rows: pendingResize.rows, cols: pendingResize.cols }));
+        pendingResize = null;
+      }
+    };
+
     ws.onmessage = (ev) => {
-      if (typeof ev.data === "string") {
+      if (ev.data instanceof ArrayBuffer) {
+        const text = decoder.decode(new Uint8Array(ev.data), { stream: true });
+        if (text) onData(text);
+      } else if (typeof ev.data === "string") {
         onData(ev.data);
       }
     };
+
     return {
       sendInput(data: string) {
         if (ws.readyState === WebSocket.OPEN) {
@@ -253,6 +268,8 @@ export const wsTerminalTransport: TerminalTransport = {
       resize(rows: number, cols: number) {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: "resize", rows, cols }));
+        } else {
+          pendingResize = { rows, cols };
         }
       },
       close() {

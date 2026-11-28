@@ -33,7 +33,8 @@ func TestTerminalWebSocketStreamingBridgeCallbacksAndRerun(t *testing.T) {
 		t.Fatalf("reset store: %v", err)
 	}
 
-	// Fake pi script that posts waiting_input to SOFA_BRIDGE_URL, waits for human input, then posts ready with tokens.
+	// Fake pi script that posts waiting_input to SOFA_BRIDGE_URL, emits >5KB of multi-byte UTF-8
+	// box-drawing chars (crossing 4KB PTY read boundaries), waits for human input, then posts ready.
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")
 	script := `#!/bin/sh
@@ -41,6 +42,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
   -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"status":"waiting_input"}' >/dev/null
+awk 'BEGIN { for (i=0; i<2000; i++) printf "─"; printf "\n" }'
 printf 'QUESTION: proceed?\n'
 read answer
 curl -s -X POST "$SOFA_BRIDGE_URL" \
@@ -177,9 +179,12 @@ printf 'CONFIRMED:%s\n' "$answer"
 	readUntil := func(substr string) {
 		t.Helper()
 		for !strings.Contains(termOut.String(), substr) {
-			_, data, err := conn.Read(wsCtx)
+			msgType, data, err := conn.Read(wsCtx)
 			if err != nil {
 				t.Fatalf("ws read before %q: %v (got %q)", substr, err, termOut.String())
+			}
+			if msgType != websocket.MessageBinary {
+				t.Fatalf("expected binary websocket frame for PTY stream to avoid RFC 6455 UTF-8 split disconnects, got %v", msgType)
 			}
 			termOut.Write(data)
 		}

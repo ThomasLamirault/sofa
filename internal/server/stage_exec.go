@@ -282,7 +282,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 
 	var sysPromptParts []string
-	if def := defaultStagePrompt(t.Stage); def != "" {
+	if def := defaultStagePrompt(t.Stage, artifactDir); def != "" {
 		sysPromptParts = append(sysPromptParts, def)
 	}
 	if col.StagePrompt != "" {

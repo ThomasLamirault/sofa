@@ -248,11 +248,11 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	s.terminals.mu.RUnlock()
 	if active == nil {
 		if replayed := s.readLatestPersistedLog(ctx, ticketID); len(replayed) > 0 {
-			_ = conn.Write(ctx, websocket.MessageText, replayed)
+			_ = conn.Write(ctx, websocket.MessageBinary, replayed)
 			_ = conn.Close(websocket.StatusNormalClosure, "historical log")
 			return
 		}
-		_ = conn.Write(ctx, websocket.MessageText, []byte("\r\n[SoFa] No active terminal session for this ticket yet.\r\n"))
+		_ = conn.Write(ctx, websocket.MessageBinary, []byte("\r\n[SoFa] No active terminal session for this ticket yet.\r\n"))
 		_ = conn.Close(websocket.StatusNormalClosure, "no session")
 		return
 	}
@@ -262,7 +262,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	defer unsubscribe()
 
 	if hist := active.session.History(); len(hist) > 0 {
-		if err := conn.Write(ctx, websocket.MessageText, hist); err != nil {
+		if err := conn.Write(ctx, websocket.MessageBinary, hist); err != nil {
 			return
 		}
 	}
@@ -307,7 +307,7 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 				_ = conn.Close(websocket.StatusNormalClosure, "session ended")
 				return
 			}
-			if err := conn.Write(ctx, websocket.MessageText, chunk); err != nil {
+			if err := conn.Write(ctx, websocket.MessageBinary, chunk); err != nil {
 				return
 			}
 		}

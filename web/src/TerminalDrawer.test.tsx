@@ -1,5 +1,6 @@
 import { render, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
+import { wsTerminalTransport } from "./api";
 import { TerminalDrawer } from "./TerminalDrawer";
 import type { TerminalTransport, Ticket } from "./types";
 
@@ -87,5 +88,52 @@ describe("TerminalDrawer xterm buffering", () => {
     });
     expect(fitCalls.length).toBeGreaterThan(0);
     expect(resizes.length).toBeGreaterThan(0);
+  });
+
+  it("wsTerminalTransport decodes split multi-byte UTF-8 binary frames and flushes queued resize on open", () => {
+    const sent: string[] = [];
+    let instance: FakeWS | null = null;
+
+    class FakeWS {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      readyState = FakeWS.CONNECTING;
+      binaryType = "blob";
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      constructor(_url: string) {
+        instance = this;
+      }
+      send(data: string) {
+        sent.push(data);
+      }
+      close() {}
+    }
+
+    const origWS = globalThis.WebSocket;
+    (globalThis as unknown as { WebSocket: typeof FakeWS }).WebSocket = FakeWS;
+    try {
+      const received: string[] = [];
+      const conn = wsTerminalTransport.connect("t-1", (chunk) => received.push(chunk));
+      expect(instance).not.toBeNull();
+      expect(instance!.binaryType).toBe("arraybuffer");
+
+      // Resize called BEFORE socket finishes opening must be queued and sent on open
+      conn.resize(30, 120);
+      expect(sent).toHaveLength(0);
+
+      instance!.readyState = FakeWS.OPEN;
+      instance!.onopen?.();
+      expect(sent).toEqual([JSON.stringify({ type: "resize", rows: 30, cols: 120 })]);
+
+      // Split 3-byte UTF-8 box-drawing char '─' (0xE2 0x94 0x80) across two binary frames
+      const part1 = new Uint8Array([0x61, 0xe2]).buffer;
+      const part2 = new Uint8Array([0x94, 0x80, 0x62]).buffer;
+      instance!.onmessage?.({ data: part1 });
+      instance!.onmessage?.({ data: part2 });
+      expect(received.join("")).toBe("a─b");
+    } finally {
+      globalThis.WebSocket = origWS;
+    }
   });
 });

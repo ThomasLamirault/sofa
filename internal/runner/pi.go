@@ -327,7 +327,7 @@ func (s *ptySession) Resize(rows, cols uint16) error {
 }
 
 func (s *ptySession) Subscribe() (<-chan []byte, func()) {
-	ch := make(chan []byte, 64)
+	ch := make(chan []byte, 512)
 	s.mu.Lock()
 	if s.closed {
 		close(ch)

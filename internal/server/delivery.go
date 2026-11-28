@@ -71,18 +71,24 @@ func (s *Server) handleTicketReport(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte(report))
 }
 
-func defaultStagePrompt(stage board.Stage) string {
+func defaultStagePrompt(stage board.Stage, artifactDir string) string {
+	artPath := func(name string) string {
+		if artifactDir != "" {
+			return filepath.Join(artifactDir, name)
+		}
+		return "$SOFA_ARTIFACTS_DIR/" + name
+	}
 	switch stage {
 	case board.StageDesign:
-		return "You are executing the Design stage. Clarify ambiguities with the user, produce a crisp domain design and verifiable requirements, and write the final specification to $SOFA_ARTIFACTS_DIR/design.md."
+		return fmt.Sprintf("You are executing the Design stage. Clarify ambiguities with the user, produce a crisp domain design and verifiable requirements, and write the final specification to %s (use this exact absolute path, never a literal $SOFA_ARTIFACTS_DIR string).", artPath(ArtifactDesign))
 	case board.StageImplement:
-		return "You are executing the Implement stage. Follow the Design specification (and any prior test-report.md if returning from Test), implement the changes cleanly on the ticket branch, review your diff, and write a summary to $SOFA_ARTIFACTS_DIR/implementation.md."
+		return fmt.Sprintf("You are executing the Implement stage. Follow the Design specification (and any prior test-report.md if returning from Test), implement the changes cleanly on the ticket branch, review your diff, and write a summary to %s.", artPath(ArtifactImplementation))
 	case board.StageTest:
-		return "You are executing the Test stage. Run automated tests, measure code coverage, verify functional requirements against design.md, write $SOFA_ARTIFACTS_DIR/test-report.md, and write structured JSON metrics to $SOFA_ARTIFACTS_DIR/test-metrics.json with fields tests_passed, tests_failed, code_coverage_pct, functional_passed, functional_total."
+		return fmt.Sprintf("You are executing the Test stage. Run automated tests, measure code coverage, verify functional requirements against design.md, write %s, and write structured JSON metrics to %s with fields tests_passed, tests_failed, code_coverage_pct, functional_passed, functional_total.", artPath(ArtifactTestReport), artPath(ArtifactTestMetrics))
 	case board.StageDeploy:
-		return "You are executing the Deploy stage. Build the artifact, deploy to the configured Deploy Target, and write $SOFA_ARTIFACTS_DIR/deploy-report.md."
+		return fmt.Sprintf("You are executing the Deploy stage. Build the artifact, deploy to the configured Deploy Target, and write %s.", artPath(ArtifactDeployReport))
 	case board.StageDone:
-		return "You are executing the Done stage. Consolidate design, implementation, test, and deployment artifacts into an executive summary written to $SOFA_ARTIFACTS_DIR/final-report.md."
+		return fmt.Sprintf("You are executing the Done stage. Consolidate design, implementation, test, and deployment artifacts into an executive summary written to %s.", artPath(ArtifactFinalReport))
 	default:
 		return ""
 	}
