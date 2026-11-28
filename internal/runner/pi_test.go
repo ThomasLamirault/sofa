@@ -17,6 +17,13 @@ func TestPiDriverBuildsArgsRedactsSecretsAndStreamsInteractivePTY(t *testing.T) 
 	// Fake pi script that dumps its argv, generated PI_CODING_AGENT_DIR/models.json,
 	// prints an injected secret (to verify redaction), reads one interactive line from stdin, and exits.
 	binDir := t.TempDir()
+	binCacheDir := filepath.Join(t.TempDir(), "pi-bin-cache")
+	if err := os.MkdirAll(binCacheDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(binCacheDir, "rg"), []byte("cached-rg"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	fakePi := filepath.Join(binDir, "fake-pi")
 	argsFile := filepath.Join(binDir, "captured-args.txt")
 	modelsCopy := filepath.Join(binDir, "captured-models.json")
@@ -25,6 +32,9 @@ func TestPiDriverBuildsArgsRedactsSecretsAndStreamsInteractivePTY(t *testing.T) 
 printf '%s\n' "$@" > "` + argsFile + `"
 if [ -f "$PI_CODING_AGENT_DIR/models.json" ]; then
   cp "$PI_CODING_AGENT_DIR/models.json" "` + modelsCopy + `"
+fi
+if [ -f "$PI_CODING_AGENT_DIR/bin/rg" ]; then
+  printf 'cached-fd' > "$PI_CODING_AGENT_DIR/bin/fd"
 fi
 printf 'READY secret=%s\n' "$TEST_API_KEY"
 read line
@@ -41,8 +51,9 @@ printf 'ECHO:%s\n' "$line"
 	_ = os.WriteFile(bridgePath, []byte("// bridge"), 0o644)
 
 	drv := runner.NewPiDriver(runner.PiDriverConfig{
-		Binary:     fakePi,
-		BridgePath: bridgePath,
+		Binary:      fakePi,
+		BridgePath:  bridgePath,
+		BinCacheDir: binCacheDir,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -125,6 +136,7 @@ printf 'ECHO:%s\n' "$line"
 		"--provider\nollama",
 		"--model\nqwen2.5-coder:32b",
 		"--thinking\nhigh",
+		"--tui-mode\nregular",
 		"--no-skills",
 		"--skill\n/skills/grill-with-docs",
 		"--skill\n/skills/tdd",
@@ -138,7 +150,15 @@ printf 'ECHO:%s\n' "$line"
 		}
 	}
 
-	// Verify isolated models.json was generated for Ollama provider
+	// Verify shared bin cache survived isolated agentDir cleanup and persisted downloaded tools
+	if _, err := os.Stat(filepath.Join(binCacheDir, "rg")); err != nil {
+		t.Fatalf("expected cached rg binary to persist after session cleanup: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(binCacheDir, "fd")); err != nil {
+		t.Fatalf("expected newly cached fd binary to persist in BinCacheDir: %v", err)
+	}
+
+	// Verify isolated models.json was generated for Ollama provider with realistic contextWindow
 	modelsRaw, err := os.ReadFile(modelsCopy)
 	if err != nil {
 		t.Fatalf("expected generated models.json for ollama: %v", err)
@@ -149,6 +169,9 @@ printf 'ECHO:%s\n' "$line"
 	}
 	if !strings.Contains(string(modelsRaw), "http://127.0.0.1:11434/v1") {
 		t.Fatalf("expected Ollama OpenAI-compatible baseUrl in models.json, got %s", modelsRaw)
+	}
+	if !strings.Contains(string(modelsRaw), `"contextWindow"`) {
+		t.Fatalf("expected contextWindow in Ollama models.json, got %s", modelsRaw)
 	}
 
 	// Verify redacted PTY log was persisted to disk with zero secret leaks

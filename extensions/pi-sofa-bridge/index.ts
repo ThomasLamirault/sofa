@@ -39,15 +39,34 @@ export default function sofaBridgeExtension(pi: {
     }
   });
 
+  const addUsage = (usage: any): boolean => {
+    if (!usage) return false;
+    const inTok =
+      Number(usage.input ?? usage.inputTokens ?? 0) +
+      Number(usage.cacheRead ?? 0) +
+      Number(usage.cacheWrite ?? 0);
+    const outTok = Number(usage.output ?? usage.outputTokens ?? 0);
+    if (inTok > 0 || outTok > 0) {
+      totalIn += inTok;
+      totalOut += outTok;
+      return true;
+    }
+    return false;
+  };
+
   pi.on("turn_end", async (ev: any) => {
     const usage = ev?.message?.usage ?? ev?.usage;
-    if (usage) {
-      totalIn += Number(usage.input ?? usage.inputTokens ?? 0);
-      totalOut += Number(usage.output ?? usage.outputTokens ?? 0);
+    if (addUsage(usage)) {
+      await report({ status: "working", tokens_in: totalIn, tokens_out: totalOut });
     }
   });
 
   pi.on("agent_end", async (ev: any) => {
+    if (totalIn === 0 && totalOut === 0 && Array.isArray(ev?.messages)) {
+      for (const msg of ev.messages) {
+        addUsage(msg?.usage);
+      }
+    }
     if (ev?.error) {
       await report({
         status: "failed",

@@ -20,6 +20,7 @@ export function TerminalDrawer({
 }: TerminalDrawerProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const connRef = useRef<TerminalConnection | null>(null);
+  const fitRef = useRef<(() => void) | null>(null);
   const [logText, setLogText] = useState("");
   const [lineInput, setLineInput] = useState("");
   const [xtermReady, setXtermReady] = useState(false);
@@ -31,14 +32,28 @@ export function TerminalDrawer({
   }, [ticket.id]);
 
   useEffect(() => {
+    if (activeTab !== "terminal") return;
+    const raf = window.requestAnimationFrame(() => {
+      fitRef.current?.();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [activeTab, heightPx]);
+
+  useEffect(() => {
     setLogText("");
+    setXtermReady(false);
     let cancelled = false;
     let term: { write: (d: string) => void; dispose: () => void; rows: number; cols: number } | null = null;
     let resizeObserver: ResizeObserver | null = null;
+    const pendingChunks: string[] = [];
 
     const conn = transport.connect(ticket.id, (chunk) => {
       setLogText((prev) => (prev + chunk).slice(-65536));
-      term?.write(chunk);
+      if (term) {
+        term.write(chunk);
+      } else {
+        pendingChunks.push(chunk);
+      }
     });
     connRef.current = conn;
 
@@ -53,6 +68,7 @@ export function TerminalDrawer({
           if (cancelled || !containerRef.current) return;
           const xt = new XTerm({
             cursorBlink: true,
+            scrollback: 10000,
             fontSize: 13,
             theme: {
               background: "#020617",
@@ -62,19 +78,34 @@ export function TerminalDrawer({
           const fitAddon = new FitAddon();
           xt.loadAddon(fitAddon);
           xt.open(containerRef.current);
-          fitAddon.fit();
-          conn.resize(xt.rows, xt.cols);
-          xt.onData((data) => conn.sendInput(data));
+
           term = xt;
+          if (pendingChunks.length > 0) {
+            xt.write(pendingChunks.join(""));
+            pendingChunks.length = 0;
+          }
+
+          const syncSize = () => {
+            if (cancelled) return;
+            try {
+              fitAddon.fit();
+              if (xt.rows > 0 && xt.cols > 0) {
+                conn.resize(xt.rows, xt.cols);
+              }
+            } catch {
+              // Ignore fit errors when tab is hidden
+            }
+          };
+          fitRef.current = syncSize;
+          syncSize();
+          xt.onData((data) => conn.sendInput(data));
 
           if (typeof ResizeObserver !== "undefined") {
-            resizeObserver = new ResizeObserver(() => {
-              fitAddon.fit();
-              conn.resize(xt.rows, xt.cols);
-            });
+            resizeObserver = new ResizeObserver(syncSize);
             resizeObserver.observe(containerRef.current);
           }
           setXtermReady(true);
+          window.requestAnimationFrame(syncSize);
         } catch {
           setXtermReady(false);
         }
@@ -83,6 +114,7 @@ export function TerminalDrawer({
 
     return () => {
       cancelled = true;
+      fitRef.current = null;
       resizeObserver?.disconnect();
       term?.dispose();
       conn.close();
@@ -199,10 +231,10 @@ export function TerminalDrawer({
       <div className="relative flex-1 overflow-hidden">
         <div
           ref={containerRef}
-          className={activeTab === "terminal" && xtermReady ? "h-full w-full p-2" : "hidden"}
+          className={activeTab === "terminal" ? "h-full w-full p-2" : "hidden"}
         />
         {activeTab === "terminal" && !xtermReady && (
-          <pre className="h-full w-full overflow-y-auto p-3 font-mono text-xs text-slate-200 whitespace-pre-wrap">
+          <pre className="absolute inset-0 h-full w-full overflow-y-auto bg-slate-950 p-3 font-mono text-xs text-slate-200 whitespace-pre-wrap">
             {logText || "[SoFa] Connected. Waiting for agent output..."}
           </pre>
         )}

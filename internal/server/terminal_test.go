@@ -55,12 +55,13 @@ printf 'CONFIRMED:%s\n' "$answer"
 
 	drv := runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi})
 
+	dataDir := t.TempDir()
 	var srv *server.Server
 	var ts *httptest.Server
 	srv = server.New(server.Config{
 		Store:   store,
 		Runner:  drv,
-		DataDir: t.TempDir(),
+		DataDir: dataDir,
 	})
 	ts = httptest.NewServer(srv)
 	defer ts.Close()
@@ -219,5 +220,32 @@ printf 'CONFIRMED:%s\n' "$answer"
 	}
 	if !strings.Contains(string(replay), "CONFIRMED:approved") {
 		t.Fatalf("expected history replay to contain CONFIRMED:approved, got %q", string(replay))
+	}
+
+	// 7. Simulate server restart (empty in-memory sessions) -> WS replays persisted terminal.log from disk
+	restartedSrv := server.New(server.Config{
+		Store:   store,
+		Runner:  drv,
+		DataDir: dataDir,
+	})
+	restartedTS := httptest.NewServer(restartedSrv)
+	defer restartedTS.Close()
+
+	restartedWSURL := "ws" + strings.TrimPrefix(restartedTS.URL, "http") + "/ws/tickets/" + ticket.ID + "/terminal"
+	conn3, _, err := websocket.Dial(wsCtx, restartedWSURL, nil)
+	if err != nil {
+		t.Fatalf("dial restarted terminal ws: %v", err)
+	}
+	defer conn3.CloseNow()
+	var persistedOut strings.Builder
+	for {
+		_, chunk, err := conn3.Read(wsCtx)
+		if err != nil {
+			break
+		}
+		persistedOut.Write(chunk)
+	}
+	if !strings.Contains(persistedOut.String(), "CONFIRMED:approved") {
+		t.Fatalf("expected persisted terminal.log replay after restart, got %q", persistedOut.String())
 	}
 }

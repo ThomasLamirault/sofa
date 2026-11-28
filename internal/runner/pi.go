@@ -1,30 +1,40 @@
 package runner
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/creack/pty"
 )
 
-const maxHistoryBytes = 256 * 1024
+const (
+	maxHistoryBytes            = 256 * 1024
+	defaultOllamaContextWindow = 32768
+	defaultOllamaMaxTokens     = 8192
+)
 
 type PiDriverConfig struct {
-	Binary     string
-	BridgePath string
+	Binary      string
+	BridgePath  string
+	BinCacheDir string
 }
 
 type PiDriver struct {
-	binary     string
-	bridgePath string
+	binary      string
+	bridgePath  string
+	binCacheDir string
 }
 
 func NewPiDriver(cfg PiDriverConfig) *PiDriver {
@@ -33,8 +43,9 @@ func NewPiDriver(cfg PiDriverConfig) *PiDriver {
 		bin = "pi"
 	}
 	return &PiDriver{
-		binary:     bin,
-		bridgePath: strings.TrimSpace(cfg.BridgePath),
+		binary:      bin,
+		bridgePath:  strings.TrimSpace(cfg.BridgePath),
+		binCacheDir: strings.TrimSpace(cfg.BinCacheDir),
 	}
 }
 
@@ -48,6 +59,14 @@ func (d *PiDriver) Start(ctx context.Context, spec RunSpec) (Session, error) {
 	agentDir, err := os.MkdirTemp("", "sofa-pi-agent-*")
 	if err != nil {
 		return nil, fmt.Errorf("create isolated pi dir: %w", err)
+	}
+
+	// Share a persistent bin cache (rg/fd) across ephemeral PI_CODING_AGENT_DIR runs
+	// so pi does not re-download tools on every StageRun.
+	if d.binCacheDir != "" {
+		if err := os.MkdirAll(d.binCacheDir, 0o755); err == nil {
+			_ = os.Symlink(d.binCacheDir, filepath.Join(agentDir, "bin"))
+		}
 	}
 
 	if err := writeCustomProviderModels(agentDir, spec); err != nil {
@@ -109,7 +128,7 @@ func (d *PiDriver) buildArgs(spec RunSpec) []string {
 	if spec.Thinking != "" {
 		args = append(args, "--thinking", spec.Thinking)
 	}
-	args = append(args, "--no-skills")
+	args = append(args, "--tui-mode", "regular", "--no-skills")
 	for _, sk := range spec.Skills {
 		if strings.TrimSpace(sk) != "" {
 			args = append(args, "--skill", sk)
@@ -141,9 +160,10 @@ func writeCustomProviderModels(agentDir string, spec RunSpec) error {
 	if baseURL == "" {
 		baseURL = "http://127.0.0.1:11434"
 	}
-	baseURL = strings.TrimRight(baseURL, "/")
-	if !strings.HasSuffix(baseURL, "/v1") {
-		baseURL += "/v1"
+	rawBaseURL := strings.TrimRight(baseURL, "/")
+	openAIBaseURL := rawBaseURL
+	if !strings.HasSuffix(openAIBaseURL, "/v1") {
+		openAIBaseURL += "/v1"
 	}
 
 	providerName := spec.Provider
@@ -151,15 +171,27 @@ func writeCustomProviderModels(agentDir string, spec RunSpec) error {
 		providerName = "ollama"
 	}
 
+	modelEntry := map[string]any{
+		"id": spec.Model,
+	}
+	if strings.EqualFold(providerName, "ollama") {
+		ollamaRoot := strings.TrimSuffix(rawBaseURL, "/v1")
+		ctxWin := detectOllamaContextWindow(ollamaRoot, spec.Model)
+		modelEntry["contextWindow"] = ctxWin
+		maxTok := defaultOllamaMaxTokens
+		if ctxWin > 0 && maxTok > ctxWin/2 {
+			maxTok = ctxWin / 2
+		}
+		modelEntry["maxTokens"] = maxTok
+	}
+
 	cfg := map[string]any{
 		"providers": map[string]any{
 			providerName: map[string]any{
-				"baseUrl": baseURL,
+				"baseUrl": openAIBaseURL,
 				"api":     "openai-completions",
 				"apiKey":  "ollama",
-				"models": []map[string]any{
-					{"id": spec.Model},
-				},
+				"models":  []map[string]any{modelEntry},
 			},
 		},
 	}
@@ -168,6 +200,46 @@ func writeCustomProviderModels(agentDir string, spec RunSpec) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(agentDir, "models.json"), raw, 0o600)
+}
+
+func detectOllamaContextWindow(ollamaBaseURL, model string) int {
+	if strings.TrimSpace(ollamaBaseURL) == "" || strings.TrimSpace(model) == "" {
+		return defaultOllamaContextWindow
+	}
+	payload, err := json.Marshal(map[string]string{"name": model})
+	if err != nil {
+		return defaultOllamaContextWindow
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(ollamaBaseURL, "/")+"/api/show", bytes.NewReader(payload))
+	if err != nil {
+		return defaultOllamaContextWindow
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return defaultOllamaContextWindow
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return defaultOllamaContextWindow
+	}
+	var parsed struct {
+		Parameters string `json:"parameters"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&parsed); err != nil {
+		return defaultOllamaContextWindow
+	}
+	for _, line := range strings.Split(parsed.Parameters, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) >= 2 && fields[0] == "num_ctx" {
+			if n, err := strconv.Atoi(fields[1]); err == nil && n >= 2048 {
+				return n
+			}
+		}
+	}
+	return defaultOllamaContextWindow
 }
 
 type ptySession struct {

@@ -4,7 +4,7 @@
 *.exe
 *.test
 *.out
-sofa
+/sofa
 
 # Frontend
 web/node_modules/

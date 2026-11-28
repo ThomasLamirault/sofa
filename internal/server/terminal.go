@@ -1,11 +1,15 @@
 package server
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 
@@ -243,6 +247,11 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 	active := s.terminals.sessions[ticketID]
 	s.terminals.mu.RUnlock()
 	if active == nil {
+		if replayed := s.readLatestPersistedLog(ctx, ticketID); len(replayed) > 0 {
+			_ = conn.Write(ctx, websocket.MessageText, replayed)
+			_ = conn.Close(websocket.StatusNormalClosure, "historical log")
+			return
+		}
 		_ = conn.Write(ctx, websocket.MessageText, []byte("\r\n[SoFa] No active terminal session for this ticket yet.\r\n"))
 		_ = conn.Close(websocket.StatusNormalClosure, "no session")
 		return
@@ -303,4 +312,30 @@ func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+}
+
+func (s *Server) readLatestPersistedLog(ctx context.Context, ticketID string) []byte {
+	if s.store == nil || s.workspaces == nil {
+		return nil
+	}
+	runs, err := s.store.ListStageRuns(ctx, ticketID)
+	if err != nil || len(runs) == 0 {
+		return nil
+	}
+	latest := runs[0]
+	artDir, err := s.workspaces.RunArtifactDir(ticketID, latest.ID)
+	if err != nil {
+		return nil
+	}
+	logPath := filepath.Join(filepath.Dir(artDir), "terminal.log")
+	raw, err := os.ReadFile(logPath)
+	if err != nil || len(raw) == 0 {
+		return nil
+	}
+	const maxReplay = 256 * 1024
+	if len(raw) > maxReplay {
+		raw = raw[len(raw)-maxReplay:]
+	}
+	footer := fmt.Sprintf("\r\n\r\n[SoFa] Session ended (%s / %s). Click Rerun to start a new run.\r\n", latest.Stage, latest.Status)
+	return append(raw, []byte(footer)...)
 }
