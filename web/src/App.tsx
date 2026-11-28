@@ -9,14 +9,16 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import { Archive, ArrowLeft, Lock, Plus, Settings, Terminal as TerminalIcon, X } from "lucide-react";
+import { Archive, ArrowLeft, Download, ExternalLink, Lock, Plus, Settings, Terminal as TerminalIcon, X } from "lucide-react";
 import { httpSofaAPI, wsTerminalTransport } from "./api";
 import { SettingsPanel } from "./SettingsPanel";
 import { TerminalDrawer } from "./TerminalDrawer";
 import type {
+  Artifact,
   Board,
   BoardFilter,
   Column,
+  DeployTarget,
   ExecutionStatus,
   Priority,
   SofaAPI,
@@ -106,6 +108,32 @@ function TicketCard({
           ))}
         </div>
       )}
+      {(ticket.test_metrics || ticket.pr_url) && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+          {ticket.test_metrics && (
+            <>
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] text-emerald-300">
+                Code {ticket.test_metrics.code_coverage_pct}%
+              </span>
+              <span className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
+                Func {ticket.test_metrics.functional_passed}/{ticket.test_metrics.functional_total}
+              </span>
+            </>
+          )}
+          {ticket.pr_url && (
+            <a
+              href={ticket.pr_url}
+              target="_blank"
+              rel="noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="inline-flex items-center gap-1 rounded bg-purple-500/15 px-1.5 py-0.5 text-[10px] font-medium text-purple-300 hover:bg-purple-500/25"
+            >
+              <ExternalLink className="h-2.5 w-2.5" />
+              Draft PR
+            </a>
+          )}
+        </div>
+      )}
       <div className="mt-2.5 flex items-center justify-between gap-2">
         {ticket.execution_status !== "idle" ? (
           <span
@@ -189,6 +217,7 @@ export default function App({
   const [view, setView] = useState<"board" | "archive" | "settings">("board");
   const [archivedTickets, setArchivedTickets] = useState<Ticket[]>([]);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
+  const [deployTargets, setDeployTargets] = useState<DeployTarget[]>([]);
   const [terminalTicketId, setTerminalTicketId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -205,14 +234,17 @@ export default function App({
   const [priority, setPriority] = useState<Priority>("medium");
   const [repository, setRepository] = useState("");
   const [tagsText, setTagsText] = useState("");
+  const [createDeployTargetId, setCreateDeployTargetId] = useState("");
 
   // Selected ticket detail modal
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
+  const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editPriority, setEditPriority] = useState<Priority>("medium");
   const [editRepository, setEditRepository] = useState("");
   const [editTagsText, setEditTagsText] = useState("");
+  const [editDeployTargetId, setEditDeployTargetId] = useState("");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -255,13 +287,22 @@ export default function App({
     }
   }, [api]);
 
+  const refreshDeployTargets = useCallback(async () => {
+    try {
+      setDeployTargets(await api.listDeployTargets());
+    } catch {
+      // Ignore if endpoint unavailable
+    }
+  }, [api]);
+
   useEffect(() => {
     void refreshBoard();
   }, [refreshBoard]);
 
   useEffect(() => {
     void refreshVaultStatus();
-  }, [refreshVaultStatus]);
+    void refreshDeployTargets();
+  }, [refreshVaultStatus, refreshDeployTargets]);
 
   useEffect(() => {
     if (view === "archive") {
@@ -305,6 +346,9 @@ export default function App({
     setEditPriority(ticket.priority);
     setEditRepository(ticket.repository);
     setEditTagsText(ticket.tags.join(", "));
+    setEditDeployTargetId(ticket.deploy_target_id ?? "");
+    setSelectedArtifacts([]);
+    void api.listArtifacts(ticket.id).then(setSelectedArtifacts).catch(() => {});
   };
 
   const terminalTicket = useMemo(() => {
@@ -343,12 +387,14 @@ export default function App({
       priority,
       repository,
       tags,
+      deploy_target_id: createDeployTargetId || undefined,
     });
     setTitle("");
     setDescription("");
     setPriority("medium");
     setRepository("");
     setTagsText("");
+    setCreateDeployTargetId("");
     setCreateOpen(false);
     await refreshBoard();
   };
@@ -366,6 +412,8 @@ export default function App({
       priority: editPriority,
       repository: editRepository,
       tags,
+      deploy_target_id: editDeployTargetId || undefined,
+      clear_deploy_target: !editDeployTargetId,
     });
     setSelectedTicket(updated);
     await refreshBoard();
@@ -572,13 +620,29 @@ export default function App({
                         </span>
                       </div>
                     </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                      {ticket.repository && <span>{ticket.repository}</span>}
-                      {ticket.tags.map((tag) => (
-                        <span key={tag} className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
-                          {tag}
-                        </span>
-                      ))}
+                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {ticket.repository && <span>{ticket.repository}</span>}
+                        {ticket.tags.map((tag) => (
+                          <span key={tag} className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
+                            {tag}
+                          </span>
+                        ))}
+                        {ticket.test_metrics && (
+                          <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[11px] text-emerald-300">
+                            Code {ticket.test_metrics.code_coverage_pct}% · Func {ticket.test_metrics.functional_passed}/{ticket.test_metrics.functional_total}
+                          </span>
+                        )}
+                      </div>
+                      <a
+                        href={`/api/tickets/${encodeURIComponent(ticket.id)}/report`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-indigo-300 hover:border-indigo-400"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        Export Report
+                      </a>
                     </div>
                   </article>
                 ))}
@@ -829,6 +893,58 @@ export default function App({
                   />
                 </div>
               </div>
+              <div>
+                <label htmlFor="edit-deploy-target" className="block text-xs font-medium text-slate-300">
+                  Deploy Target
+                </label>
+                <select
+                  id="edit-deploy-target"
+                  value={editDeployTargetId}
+                  onChange={(e) => setEditDeployTargetId(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="">None</option>
+                  {deployTargets.map((dt) => (
+                    <option key={dt.id} value={dt.id}>
+                      {dt.name} ({dt.target_type})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {selectedArtifacts.length > 0 && (
+                <div className="space-y-2 border-t border-slate-800 pt-3">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                      Artifacts
+                    </h3>
+                    <a
+                      href={`/api/tickets/${encodeURIComponent(selectedTicket.id)}/report`}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/10 px-2 py-0.5 text-xs text-indigo-300 hover:bg-indigo-500/20"
+                    >
+                      <Download className="h-3 w-3" />
+                      Export Report
+                    </a>
+                  </div>
+                  <div className="max-h-40 space-y-2 overflow-y-auto">
+                    {selectedArtifacts.map((art) => (
+                      <details
+                        key={art.id}
+                        open
+                        className="rounded-lg border border-slate-800 bg-slate-950/70 p-2 text-xs"
+                      >
+                        <summary className="cursor-pointer font-medium text-slate-200">
+                          {art.kind} <span className="text-slate-500">({art.stage})</span>
+                        </summary>
+                        <pre className="mt-1.5 whitespace-pre-wrap font-mono text-[11px] text-slate-300">
+                          {art.content}
+                        </pre>
+                      </details>
+                    ))}
+                  </div>
+                </div>
+              )}
               <div className="flex items-center justify-between pt-2">
                 <button
                   type="button"

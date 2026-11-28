@@ -80,6 +80,7 @@ func New(cfg Config) *Server {
 	s.registerSkillRoutes()
 	s.registerConfigRoutes()
 	s.registerTerminalRoutes()
+	s.registerDeliveryRoutes()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})

@@ -11,6 +11,25 @@ export type ExecutionStatus =
   | "failed"
   | "cancelled";
 
+export interface TestMetrics {
+  tests_passed: number;
+  tests_failed: number;
+  code_coverage_pct: number;
+  functional_passed: number;
+  functional_total: number;
+}
+
+export interface Artifact {
+  id: string;
+  ticket_id: string;
+  stage_run_id: string;
+  stage: Stage;
+  kind: string;
+  file_path: string;
+  content: string;
+  created_at: string;
+}
+
 export interface Ticket {
   id: string;
   board_id: string;
@@ -21,6 +40,10 @@ export interface Ticket {
   priority: Priority;
   tags: string[];
   repository: string;
+  deploy_target_id?: string | null;
+  branch_name?: string;
+  pr_url?: string;
+  test_metrics?: TestMetrics | null;
   execution_status: ExecutionStatus;
   column_entered_at: string;
   archived_at?: string | null;
@@ -62,6 +85,7 @@ export interface CreateTicketInput {
   priority: Priority;
   tags: string[];
   repository: string;
+  deploy_target_id?: string;
 }
 
 export interface UpdateTicketInput {
@@ -70,6 +94,8 @@ export interface UpdateTicketInput {
   priority?: Priority;
   tags?: string[];
   repository?: string;
+  deploy_target_id?: string;
+  clear_deploy_target?: boolean;
 }
 
 export interface VaultStatus {
@@ -166,6 +192,8 @@ export interface SofaAPI {
   archiveTicket(id: string): Promise<Ticket>;
   rerunTicket(id: string): Promise<StageRun>;
   listTicketRuns(id: string): Promise<StageRun[]>;
+  listArtifacts(ticketId: string): Promise<Artifact[]>;
+  getReportMarkdown(ticketId: string): Promise<string>;
   listArchive(): Promise<Ticket[]>;
   subscribeEvents(onEvent: (eventType: string) => void): () => void;
 

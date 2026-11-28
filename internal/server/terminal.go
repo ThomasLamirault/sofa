@@ -8,11 +8,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/deploy"
+	"github.com/ThomasLamirault/SoFa/internal/gitops"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/coder/websocket"
@@ -140,6 +144,10 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 	if err != nil {
 		return orchestrator.RunStageResult{Status: board.StatusFailed}, err
 	}
+	if sess == nil {
+		// Deterministic Done fallback completed synchronously without an agent session.
+		return orchestrator.RunStageResult{Status: run.Status, RunID: run.ID}, nil
+	}
 
 	doneCh := make(chan error, 1)
 	go func() {
@@ -207,10 +215,27 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
 		return board.StageRun{}, nil, err
 	}
+	_ = s.store.UpdateTicketDelivery(ctx, t.ID, ws.Branch, "", nil)
+
 	artifactDir, err := s.workspaces.RunArtifactDir(t.ID, run.ID)
 	if err != nil {
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
 		return board.StageRun{}, nil, err
+	}
+
+	latestArtifacts, _ := s.store.LatestArtifactsByKind(ctx, t.ID)
+
+	// Deterministic Go fallback on Done when no AgentProfile is assigned to Done
+	if t.Stage == board.StageDone && col.AgentProfileID == nil {
+		runs, _ := s.store.ListStageRuns(ctx, t.ID)
+		freshTicket, _ := s.store.GetTicket(ctx, t.ID)
+		report := buildDeterministicFinalReport(freshTicket, latestArtifacts, runs)
+		reportPath := filepath.Join(artifactDir, "final-report.md")
+		_ = os.WriteFile(reportPath, []byte(report), 0o644)
+		_, _ = s.store.SaveArtifact(ctx, t.ID, run.ID, board.StageDone, "final-report.md", reportPath, report)
+		updatedRun, _ := s.store.UpdateStageRun(ctx, run.ID, board.StatusReady, 0, 0, "", true)
+		s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusReady})
+		return updatedRun, nil, nil
 	}
 
 	bridgeToken := randomHex(24)
@@ -229,6 +254,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 
 	var secretValues []string
+	var githubToken string
 	if s.vault != nil {
 		secretNames := append([]string{}, profile.AllowedSecrets...)
 		if profile.APIKeySecretName != "" {
@@ -247,21 +273,54 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 					env[apiVar] = val
 				}
 			}
+			lowerName := strings.ToLower(name)
+			if strings.Contains(lowerName, "github") {
+				githubToken = val
+			}
+		}
+	}
+
+	deployCleanup := func() {}
+	var deployPrompt string
+	if t.Stage == board.StageDeploy && t.DeployTargetID != nil && *t.DeployTargetID != "" {
+		if target, dtErr := s.store.GetDeployTarget(ctx, *t.DeployTargetID); dtErr == nil {
+			var fetcher deploy.SecretFetcher
+			if s.vault != nil {
+				fetcher = s.vault.GetSecret
+			}
+			if rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher); rtErr == nil {
+				deployCleanup = cleanup
+				deployPrompt = rt.PromptContext
+				for k, v := range rt.Env {
+					env[k] = v
+				}
+				secretValues = append(secretValues, rt.SecretValues...)
+			}
 		}
 	}
 
 	sessionDir := s.workspaces.SessionsDir(t.ID)
 
 	var sysPromptParts []string
+	if def := defaultStagePrompt(t.Stage); def != "" {
+		sysPromptParts = append(sysPromptParts, def)
+	}
 	if col.StagePrompt != "" {
 		sysPromptParts = append(sysPromptParts, col.StagePrompt)
 	}
 	if profile.SystemPrompt != "" {
 		sysPromptParts = append(sysPromptParts, profile.SystemPrompt)
 	}
+	if deployPrompt != "" {
+		sysPromptParts = append(sysPromptParts, deployPrompt)
+	}
 
-	initialPrompt := fmt.Sprintf("Ticket: %s\nStage: %s\nRepository: %s\nBranch: %s\nArtifactsDir: %s\n\n%s",
+	var initialBuilder strings.Builder
+	fmt.Fprintf(&initialBuilder, "Ticket: %s\nStage: %s\nRepository: %s\nBranch: %s\nArtifactsDir: %s\n\n%s",
 		t.Title, t.Stage, t.Repository, ws.Branch, artifactDir, t.Description)
+	if handoff := buildStageHandoffContext(t.Stage, latestArtifacts); handoff != "" {
+		fmt.Fprintf(&initialBuilder, "\n\n%s", handoff)
+	}
 
 	sess, err := s.runner.Start(context.Background(), runner.RunSpec{
 		RunID:        run.ID,
@@ -274,11 +333,12 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		Thinking:     profile.ThinkingLevel,
 		Skills:       profile.SelectedSkills,
 		SystemPrompt: strings.Join(sysPromptParts, "\n\n"),
-		InitialInput: initialPrompt,
+		InitialInput: initialBuilder.String(),
 		Env:          env,
 		SecretValues: secretValues,
 	})
 	if err != nil {
+		deployCleanup()
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
 		return board.StageRun{}, nil, err
 	}
@@ -290,9 +350,28 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusRunning})
 
 	go func() {
+		defer deployCleanup()
 		waitErr := sess.Wait()
+		bg := context.Background()
+		s.indexRunArtifacts(bg, t.ID, run.ID, t.Stage, artifactDir)
+
+		if (t.Stage == board.StageImplement || t.Stage == board.StageTest) && t.Repository != "" {
+			if syncRes, err := gitops.CommitPushAndEnsureDraftPR(bg, gitops.SyncSpec{
+				RepoDir:       ws.RepoDir,
+				Branch:        ws.Branch,
+				RepositoryURL: t.Repository,
+				CommitMessage: fmt.Sprintf("sofa(%s): %s", t.Stage, t.Title),
+				PRTitle:       t.Title,
+				PRBody:        t.Description,
+				GitHubToken:   githubToken,
+			}); err == nil && syncRes.PRURL != "" {
+				_ = s.store.UpdateTicketDelivery(bg, t.ID, ws.Branch, syncRes.PRURL, nil)
+				s.events.publish("ticket.updated", map[string]any{"id": t.ID, "pr_url": syncRes.PRURL})
+			}
+		}
+
 		if waitErr != nil {
-			_, _ = s.store.UpdateStageRun(context.Background(), run.ID, board.StatusFailed, 0, 0, waitErr.Error(), true)
+			_, _ = s.store.UpdateStageRun(bg, run.ID, board.StatusFailed, 0, 0, waitErr.Error(), true)
 			s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusFailed})
 		}
 	}()

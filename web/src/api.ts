@@ -1,6 +1,7 @@
 import type {
   AgentProfile,
   AgentProfileInput,
+  Artifact,
   Board,
   BoardFilter,
   Column,
@@ -82,6 +83,16 @@ export const httpSofaAPI: SofaAPI = {
 
   listTicketRuns(id: string): Promise<StageRun[]> {
     return requestJSON<StageRun[]>(`/api/tickets/${encodeURIComponent(id)}/runs`);
+  },
+
+  listArtifacts(ticketId: string): Promise<Artifact[]> {
+    return requestJSON<Artifact[]>(`/api/tickets/${encodeURIComponent(ticketId)}/artifacts`);
+  },
+
+  async getReportMarkdown(ticketId: string): Promise<string> {
+    const res = await fetch(`/api/tickets/${encodeURIComponent(ticketId)}/report`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return await res.text();
   },
 
   listArchive(): Promise<Ticket[]> {

@@ -45,7 +45,7 @@ func (s *Store) Close() {
 }
 
 func (s *Store) ResetForTest(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE stage_runs, tickets, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE ticket_artifacts, stage_runs, tickets, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
 		return fmt.Errorf("truncate tables: %w", err)
 	}
 	return s.ensureDefaultBoard(ctx)
@@ -206,8 +206,8 @@ func (s *Store) GetDefaultBoard(ctx context.Context, filter board.BoardFilter) (
 
 	tRows, err := s.pool.Query(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
-		        t.priority, t.tags, t.repository, t.execution_status,
-		        t.column_entered_at, t.archived_at, t.created_at, t.updated_at
+		        t.priority, t.tags, t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
+		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
 		 WHERE t.board_id = $1
@@ -227,21 +227,9 @@ func (s *Store) GetDefaultBoard(ctx context.Context, filter board.BoardFilter) (
 	defer tRows.Close()
 
 	for tRows.Next() {
-		var t board.Ticket
-		var stageKey, priority, status string
-		var tagsRaw []byte
-		if err := tRows.Scan(
-			&t.ID, &t.BoardID, &t.ColumnID, &stageKey, &t.Title, &t.Description,
-			&priority, &tagsRaw, &t.Repository, &status,
-			&t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
-		); err != nil {
+		t, err := scanTicketRow(tRows)
+		if err != nil {
 			return board.Board{}, err
-		}
-		t.Stage = board.Stage(stageKey)
-		t.Priority = board.Priority(priority)
-		t.ExecutionStatus = board.ExecutionStatus(status)
-		if err := json.Unmarshal(tagsRaw, &t.Tags); err != nil || t.Tags == nil {
-			t.Tags = []string{}
 		}
 		if idx, ok := colIndex[t.ColumnID]; ok {
 			b.Columns[idx].Tickets = append(b.Columns[idx].Tickets, t)
@@ -252,6 +240,33 @@ func (s *Store) GetDefaultBoard(ctx context.Context, filter board.BoardFilter) (
 	}
 
 	return b, nil
+}
+
+func scanTicketRow(row pgx.Row) (board.Ticket, error) {
+	var t board.Ticket
+	var stageKey, priority, status string
+	var tagsRaw, metricsRaw []byte
+	err := row.Scan(
+		&t.ID, &t.BoardID, &t.ColumnID, &stageKey, &t.Title, &t.Description,
+		&priority, &tagsRaw, &t.Repository, &t.DeployTargetID, &t.BranchName, &t.PRURL, &metricsRaw,
+		&status, &t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
+	)
+	if err != nil {
+		return board.Ticket{}, err
+	}
+	t.Stage = board.Stage(stageKey)
+	t.Priority = board.Priority(priority)
+	t.ExecutionStatus = board.ExecutionStatus(status)
+	if err := json.Unmarshal(tagsRaw, &t.Tags); err != nil || t.Tags == nil {
+		t.Tags = []string{}
+	}
+	if len(metricsRaw) > 0 && string(metricsRaw) != "null" {
+		var m board.TestMetrics
+		if err := json.Unmarshal(metricsRaw, &m); err == nil {
+			t.TestMetrics = &m
+		}
+	}
+	return t, nil
 }
 
 func (s *Store) CreateTicket(ctx context.Context, in board.CreateTicketInput) (board.Ticket, error) {
@@ -277,61 +292,41 @@ func (s *Store) CreateTicket(ctx context.Context, in board.CreateTicketInput) (b
 		return board.Ticket{}, err
 	}
 
-	var t board.Ticket
-	var priority, status string
-	var tagsOut []byte
+	var deployTargetID *string
+	if in.DeployTargetID != nil && *in.DeployTargetID != "" {
+		deployTargetID = in.DeployTargetID
+	}
+
+	var newID string
 	err = s.pool.QueryRow(ctx,
-		`INSERT INTO tickets (board_id, column_id, title, description, priority, tags, repository)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7)
-		 RETURNING id, board_id, column_id, title, description, priority, tags, repository,
-		           execution_status, column_entered_at, archived_at, created_at, updated_at`,
-		boardID, draftColID, in.Title, in.Description, string(in.Priority), tagsRaw, in.Repository,
-	).Scan(
-		&t.ID, &t.BoardID, &t.ColumnID, &t.Title, &t.Description,
-		&priority, &tagsOut, &t.Repository, &status,
-		&t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
-	)
+		`INSERT INTO tickets (board_id, column_id, title, description, priority, tags, repository, deploy_target_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		 RETURNING id`,
+		boardID, draftColID, in.Title, in.Description, string(in.Priority), tagsRaw, in.Repository, deployTargetID,
+	).Scan(&newID)
 	if err != nil {
 		return board.Ticket{}, fmt.Errorf("insert ticket: %w", err)
 	}
 
-	t.Stage = board.StageDraft
-	t.Priority = board.Priority(priority)
-	t.ExecutionStatus = board.ExecutionStatus(status)
-	if err := json.Unmarshal(tagsOut, &t.Tags); err != nil || t.Tags == nil {
-		t.Tags = []string{}
-	}
-	return t, nil
+	return s.GetTicket(ctx, newID)
 }
 
 func (s *Store) GetTicket(ctx context.Context, id string) (board.Ticket, error) {
-	var t board.Ticket
-	var stageKey, priority, status string
-	var tagsRaw []byte
-	err := s.pool.QueryRow(ctx,
+	row := s.pool.QueryRow(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
-		        t.priority, t.tags, t.repository, t.execution_status,
-		        t.column_entered_at, t.archived_at, t.created_at, t.updated_at
+		        t.priority, t.tags, t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
+		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
 		 WHERE t.id = $1`,
 		id,
-	).Scan(
-		&t.ID, &t.BoardID, &t.ColumnID, &stageKey, &t.Title, &t.Description,
-		&priority, &tagsRaw, &t.Repository, &status,
-		&t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 	)
+	t, err := scanTicketRow(row)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return board.Ticket{}, board.ErrNotFound
 		}
 		return board.Ticket{}, fmt.Errorf("get ticket: %w", err)
-	}
-	t.Stage = board.Stage(stageKey)
-	t.Priority = board.Priority(priority)
-	t.ExecutionStatus = board.ExecutionStatus(status)
-	if err := json.Unmarshal(tagsRaw, &t.Tags); err != nil || t.Tags == nil {
-		t.Tags = []string{}
 	}
 	return t, nil
 }
@@ -364,6 +359,15 @@ func (s *Store) UpdateTicket(ctx context.Context, id string, in board.UpdateTick
 	if in.Repository != nil {
 		cur.Repository = *in.Repository
 	}
+	if in.ClearDeploy {
+		cur.DeployTargetID = nil
+	} else if in.DeployTargetID != nil {
+		if *in.DeployTargetID == "" {
+			cur.DeployTargetID = nil
+		} else {
+			cur.DeployTargetID = in.DeployTargetID
+		}
+	}
 
 	tagsRaw, err := json.Marshal(cur.Tags)
 	if err != nil {
@@ -372,9 +376,9 @@ func (s *Store) UpdateTicket(ctx context.Context, id string, in board.UpdateTick
 
 	_, err = s.pool.Exec(ctx,
 		`UPDATE tickets
-		 SET title = $2, description = $3, priority = $4, tags = $5, repository = $6, updated_at = now()
+		 SET title = $2, description = $3, priority = $4, tags = $5, repository = $6, deploy_target_id = $7, updated_at = now()
 		 WHERE id = $1`,
-		id, cur.Title, cur.Description, string(cur.Priority), tagsRaw, cur.Repository,
+		id, cur.Title, cur.Description, string(cur.Priority), tagsRaw, cur.Repository, cur.DeployTargetID,
 	)
 	if err != nil {
 		return board.Ticket{}, fmt.Errorf("update ticket: %w", err)
@@ -441,8 +445,8 @@ func (s *Store) ArchiveTicket(ctx context.Context, id string) (board.Ticket, err
 func (s *Store) ListArchivedTickets(ctx context.Context) ([]board.Ticket, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
-		        t.priority, t.tags, t.repository, t.execution_status,
-		        t.column_entered_at, t.archived_at, t.created_at, t.updated_at
+		        t.priority, t.tags, t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
+		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
 		 WHERE t.archived_at IS NOT NULL
@@ -455,21 +459,9 @@ func (s *Store) ListArchivedTickets(ctx context.Context) ([]board.Ticket, error)
 
 	out := []board.Ticket{}
 	for rows.Next() {
-		var t board.Ticket
-		var stageKey, priority, status string
-		var tagsRaw []byte
-		if err := rows.Scan(
-			&t.ID, &t.BoardID, &t.ColumnID, &stageKey, &t.Title, &t.Description,
-			&priority, &tagsRaw, &t.Repository, &status,
-			&t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
-		); err != nil {
+		t, err := scanTicketRow(rows)
+		if err != nil {
 			return nil, err
-		}
-		t.Stage = board.Stage(stageKey)
-		t.Priority = board.Priority(priority)
-		t.ExecutionStatus = board.ExecutionStatus(status)
-		if err := json.Unmarshal(tagsRaw, &t.Tags); err != nil || t.Tags == nil {
-			t.Tags = []string{}
 		}
 		out = append(out, t)
 	}

@@ -50,19 +50,22 @@ func (p Priority) Valid() bool {
 }
 
 type CreateTicketInput struct {
-	Title       string   `json:"title"`
-	Description string   `json:"description"`
-	Priority    Priority `json:"priority"`
-	Tags        []string `json:"tags"`
-	Repository  string   `json:"repository"`
+	Title          string   `json:"title"`
+	Description    string   `json:"description"`
+	Priority       Priority `json:"priority"`
+	Tags           []string `json:"tags"`
+	Repository     string   `json:"repository"`
+	DeployTargetID *string  `json:"deploy_target_id"`
 }
 
 type UpdateTicketInput struct {
-	Title       *string   `json:"title"`
-	Description *string   `json:"description"`
-	Priority    *Priority `json:"priority"`
-	Tags        *[]string `json:"tags"`
-	Repository  *string   `json:"repository"`
+	Title          *string   `json:"title"`
+	Description    *string   `json:"description"`
+	Priority       *Priority `json:"priority"`
+	Tags           *[]string `json:"tags"`
+	Repository     *string   `json:"repository"`
+	DeployTargetID *string   `json:"deploy_target_id"`
+	ClearDeploy    bool      `json:"clear_deploy_target"`
 }
 
 func (in *UpdateTicketInput) NormalizeAndValidate() error {
@@ -274,6 +277,25 @@ func (in *DeployTargetInput) NormalizeAndValidate() error {
 	return nil
 }
 
+type TestMetrics struct {
+	TestsPassed      int     `json:"tests_passed"`
+	TestsFailed      int     `json:"tests_failed"`
+	CodeCoveragePct  float64 `json:"code_coverage_pct"`
+	FunctionalPassed int     `json:"functional_passed"`
+	FunctionalTotal  int     `json:"functional_total"`
+}
+
+type Artifact struct {
+	ID         string    `json:"id"`
+	TicketID   string    `json:"ticket_id"`
+	StageRunID string    `json:"stage_run_id"`
+	Stage      Stage     `json:"stage"`
+	Kind       string    `json:"kind"`
+	FilePath   string    `json:"file_path"`
+	Content    string    `json:"content"`
+	CreatedAt  time.Time `json:"created_at"`
+}
+
 type Ticket struct {
 	ID              string          `json:"id"`
 	BoardID         string          `json:"board_id"`
@@ -284,6 +306,10 @@ type Ticket struct {
 	Priority        Priority        `json:"priority"`
 	Tags            []string        `json:"tags"`
 	Repository      string          `json:"repository"`
+	DeployTargetID  *string         `json:"deploy_target_id,omitempty"`
+	BranchName      string          `json:"branch_name,omitempty"`
+	PRURL           string          `json:"pr_url,omitempty"`
+	TestMetrics     *TestMetrics    `json:"test_metrics,omitempty"`
 	ExecutionStatus ExecutionStatus `json:"execution_status"`
 	ColumnEnteredAt time.Time       `json:"column_entered_at"`
 	ArchivedAt      *time.Time      `json:"archived_at,omitempty"`

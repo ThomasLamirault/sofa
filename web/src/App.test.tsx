@@ -5,6 +5,7 @@ import App from "./App";
 import type {
   AgentProfile,
   AgentProfileInput,
+  Artifact,
   Board,
   BoardFilter,
   Column,
@@ -25,7 +26,12 @@ import type {
 
 function makeInMemoryAPI(
   initialTickets: Ticket[] = [],
-  opts?: { vaultStatus?: VaultStatus; discoveredSkills?: Skill[] },
+  opts?: {
+    vaultStatus?: VaultStatus;
+    discoveredSkills?: Skill[];
+    deployTargets?: DeployTarget[];
+    artifacts?: Artifact[];
+  },
 ): {
   api: SofaAPI;
   emitEvent: (eventType: string) => void;
@@ -43,7 +49,8 @@ function makeInMemoryAPI(
   const libraries: SkillLibrary[] = [];
   const discoveredSkills: Skill[] = opts?.discoveredSkills ?? [];
   const profiles: AgentProfile[] = [];
-  const targets: DeployTarget[] = [];
+  const targets: DeployTarget[] = opts?.deployTargets ? [...opts.deployTargets] : [];
+  const artifacts: Artifact[] = opts?.artifacts ? [...opts.artifacts] : [];
 
   const columns: Omit<Column, "tickets">[] = [
     { id: "col-draft", board_id: "board-1", stage: "draft", name: "Draft", position: 0, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
@@ -113,6 +120,8 @@ function makeInMemoryAPI(
       if (input.priority !== undefined) found.priority = input.priority;
       if (input.tags !== undefined) found.tags = [...input.tags];
       if (input.repository !== undefined) found.repository = input.repository;
+      if (input.clear_deploy_target) found.deploy_target_id = null;
+      else if (input.deploy_target_id !== undefined) found.deploy_target_id = input.deploy_target_id;
       return { ...found };
     },
     async moveTicket(id: string, stage: Stage): Promise<Ticket> {
@@ -146,6 +155,13 @@ function makeInMemoryAPI(
     },
     async listTicketRuns(): Promise<StageRun[]> {
       return [];
+    },
+    async listArtifacts(ticketId: string): Promise<Artifact[]> {
+      return artifacts.filter((a) => a.ticket_id === ticketId);
+    },
+    async getReportMarkdown(ticketId: string): Promise<string> {
+      const rep = artifacts.find((a) => a.ticket_id === ticketId && a.kind === "final-report.md");
+      return rep?.content ?? `# Final Report for ${ticketId}`;
     },
     async listArchive(): Promise<Ticket[]> {
       return tickets.filter((t) => Boolean(t.archived_at)).map((t) => ({ ...t }));
@@ -505,5 +521,108 @@ describe("SoFa Kanban Board", () => {
     // Trigger Rerun
     await user.click(within(termDrawer).getByRole("button", { name: /rerun/i }));
     expect(await within(designCol).findByText(/running/i)).toBeInTheDocument();
+  });
+
+  it("displays coverage badges and Draft PR link, assigns Deploy Target, and shows artifacts in Details and Archive", async () => {
+    const user = userEvent.setup();
+    const now = "2026-11-28T10:00:00Z";
+    const { api } = makeInMemoryAPI(
+      [
+        {
+          id: "t-done",
+          board_id: "board-1",
+          column_id: "col-done",
+          stage: "done",
+          title: "Release billing v2",
+          description: "Stripe webhook support",
+          priority: "high",
+          tags: ["billing"],
+          repository: "github.com/ThomasLamirault/sofa",
+          pr_url: "https://github.com/ThomasLamirault/sofa/pull/12",
+          test_metrics: {
+            tests_passed: 24,
+            tests_failed: 0,
+            code_coverage_pct: 88.4,
+            functional_passed: 4,
+            functional_total: 5,
+          },
+          execution_status: "ready",
+          column_entered_at: now,
+          archived_at: null,
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+      {
+        deployTargets: [
+          {
+            id: "dt-prod",
+            name: "prod-lightsail",
+            target_type: "lightsail",
+            config: { host: "203.0.113.10" },
+            instructions: "Deploy binary",
+            require_confirmation: true,
+            allowed_secrets: [],
+            default_repository: "",
+          },
+        ],
+        artifacts: [
+          {
+            id: "art-1",
+            ticket_id: "t-done",
+            stage_run_id: "run-1",
+            stage: "design",
+            kind: "design.md",
+            file_path: "/tmp/design.md",
+            content: "# Billing Design\nIdempotent webhook handler",
+            created_at: now,
+          },
+          {
+            id: "art-2",
+            ticket_id: "t-done",
+            stage_run_id: "run-4",
+            stage: "done",
+            kind: "final-report.md",
+            file_path: "/tmp/final-report.md",
+            content: "# Final Report — Release billing v2\nCoverage 88.4%",
+            created_at: now,
+          },
+        ],
+      },
+    );
+
+    render(<App api={api} />);
+
+    // Coverage badges and PR link appear on the Done card
+    const doneCol = await screen.findByRole("region", { name: "Done" });
+    expect(await within(doneCol).findByText(/code 88\.4%/i)).toBeInTheDocument();
+    expect(within(doneCol).getByText(/func 4\/5/i)).toBeInTheDocument();
+    expect(within(doneCol).getByRole("link", { name: /draft pr/i })).toHaveAttribute(
+      "href",
+      "https://github.com/ThomasLamirault/sofa/pull/12",
+    );
+
+    // Open Ticket Details -> assign Deploy Target & inspect Artifacts
+    await user.click(within(doneCol).getByText("Release billing v2"));
+    const dialog = await screen.findByRole("dialog", { name: /ticket details/i });
+    await user.selectOptions(within(dialog).getByLabelText(/deploy target/i), "dt-prod");
+    await user.click(within(dialog).getByRole("button", { name: /save changes/i }));
+
+    expect(await within(dialog).findByText("final-report.md")).toBeInTheDocument();
+    expect(within(dialog).getByText(/idempotent webhook handler/i)).toBeInTheDocument();
+    expect(within(dialog).getByRole("link", { name: /export report/i })).toHaveAttribute(
+      "href",
+      "/api/tickets/t-done/report",
+    );
+
+    // Archive and verify artifacts/report link remain accessible in Archive panel
+    await user.click(within(dialog).getByRole("button", { name: /archive ticket/i }));
+    await user.click(screen.getByRole("button", { name: /^archive$/i }));
+    const archivePanel = await screen.findByRole("region", { name: /archive/i });
+    expect(await within(archivePanel).findByText("Release billing v2")).toBeInTheDocument();
+    expect(within(archivePanel).getByRole("link", { name: /export report/i })).toHaveAttribute(
+      "href",
+      "/api/tickets/t-done/report",
+    );
   });
 });

@@ -82,11 +82,11 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 **Objectif** : rendre le pipeline complet `Draft → Design → Implement → Test → Deploy → Done` productif avec handoffs, PR Draft et rapports.
 
-- [ ] Prompts d'étapes par défaut et assemblage du contexte de handoff entre étapes (`design.md` → `Implement`, `test-report.md` → retour arrière `Implement`, etc.).
-- [ ] Module `internal/gitops` : commits de branche, push distant et création/mise à jour automatique de Pull Request GitHub en mode **Draft** (si token GitHub configuré dans OpenBao, jamais d'auto-merge).
-- [ ] Contrat `Test` : parsing de `test-metrics.json` (tests pass/fail, `% couverture code`, checklist `couverture fonctionnelle` vs `design.md`) et affichage des badges de couverture sur les cartes Kanban.
-- [ ] Étape `Done` : génération du `final-report.md` consolidé (profil IA optionnel de `Done` avec fallback déterministe Go) + visualisation dans la fiche ticket et bouton d'export Markdown.
-- [ ] Onglets d'artefacts intégrés à la fiche ticket / panneau inférieur.
+- [x] Prompts d'étapes par défaut et assemblage du contexte de handoff entre étapes (`design.md` → `Implement`, `test-report.md` → retour arrière `Implement`, etc.).
+- [x] Module `internal/gitops` : commits de branche, push distant et création/mise à jour automatique de Pull Request GitHub en mode **Draft** (si token GitHub configuré dans OpenBao, jamais d'auto-merge).
+- [x] Contrat `Test` : parsing de `test-metrics.json` (tests pass/fail, `% couverture code`, checklist `couverture fonctionnelle` vs `design.md`) et affichage des badges de couverture sur les cartes Kanban.
+- [x] Étape `Done` : génération du `final-report.md` consolidé (profil IA optionnel de `Done` avec fallback déterministe Go) + visualisation dans la fiche ticket et lien d'export Markdown.
+- [x] Onglets d'artefacts intégrés à la fiche ticket et rapport accessible dans l'Archive.
 
 **Critère de validation** : dérouler un ticket réel de `Draft` à `Done` sur un dépôt de test, vérifier la PR Draft GitHub, un aller-retour `Test` → `Implement`, les badges de couverture et le rapport final `Done`.
 
@@ -96,9 +96,9 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 **Objectif** : déployer de façon sécurisée sur VMs SSH, AWS Lightsail ou hôtes Docker et finaliser la qualité de livraison.
 
-- [ ] Support complet des `DeployTarget` (`ssh`, `lightsail`, `docker-host`, `custom`) avec injection de clés SSH temporaires (`chmod 600`, nettoyage garanti même sur annulation/crash).
-- [ ] Gate de confirmation humaine dans le terminal avant exécution du déploiement (configurable par cible).
-- [ ] Nettoyage / archivage des workspaces de tickets en `Done`.
-- [ ] Tests end-to-end, audit de redaction des secrets, documentation d'installation et d'utilisation (`README.md`).
+- [x] Support complet des `DeployTarget` (`ssh`, `lightsail`, `docker-host`, `custom`) avec injection de clés SSH temporaires (`chmod 600`, nettoyage garanti même sur annulation/crash).
+- [x] Gate de confirmation humaine dans le terminal avant exécution du déploiement (configurable par cible).
+- [x] Nettoyage / archivage des workspaces de tickets archivés (en préservant les artefacts).
+- [x] Tests d'intégration Go + Temporal + OpenBao + Vitest, audit de redaction des secrets, documentation d'installation et d'utilisation (`README.md`).
 
 **Critère de validation** : déploiement réussi d'un artefact vers une cible SSH/Lightsail de test avec confirmation humaine et zéro trace de secret dans les logs ou le repo.
