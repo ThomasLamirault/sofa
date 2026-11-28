@@ -34,6 +34,9 @@ export interface Column {
   stage: Stage;
   name: string;
   position: number;
+  agent_profile_id?: string | null;
+  agent_profile_name?: string;
+  stage_prompt: string;
   max_concurrency: number;
   timeout_seconds: number;
   tickets: Ticket[];
@@ -69,6 +72,68 @@ export interface UpdateTicketInput {
   repository?: string;
 }
 
+export interface VaultStatus {
+  initialized: boolean;
+  sealed: boolean;
+  authenticated: boolean;
+}
+
+export interface VaultInitResult {
+  unseal_key: string;
+  root_token: string;
+}
+
+export interface SkillLibrary {
+  id: string;
+  label: string;
+  path: string;
+}
+
+export interface Skill {
+  name: string;
+  description: string;
+  path: string;
+  library_id: string;
+}
+
+export interface AgentProfile {
+  id: string;
+  name: string;
+  runner_type: string;
+  provider: string;
+  model: string;
+  base_url: string;
+  api_key_secret_name: string;
+  thinking_level: string;
+  token_budget: number;
+  system_prompt: string;
+  selected_skills: string[];
+  allowed_secrets: string[];
+}
+
+export type AgentProfileInput = Omit<AgentProfile, "id">;
+
+export interface DeployTarget {
+  id: string;
+  name: string;
+  target_type: "ssh" | "lightsail" | "docker-host" | "custom";
+  config: Record<string, unknown>;
+  instructions: string;
+  require_confirmation: boolean;
+  allowed_secrets: string[];
+  default_repository: string;
+}
+
+export type DeployTargetInput = Omit<DeployTarget, "id">;
+
+export interface UpdateColumnInput {
+  agent_profile_id?: string;
+  clear_profile?: boolean;
+  stage_prompt?: string;
+  max_concurrency?: number;
+  timeout_seconds?: number;
+}
+
 export interface SofaAPI {
   getBoard(filter?: BoardFilter): Promise<Board>;
   createTicket(input: CreateTicketInput): Promise<Ticket>;
@@ -77,4 +142,27 @@ export interface SofaAPI {
   archiveTicket(id: string): Promise<Ticket>;
   listArchive(): Promise<Ticket[]>;
   subscribeEvents(onEvent: (eventType: string) => void): () => void;
+
+  getVaultStatus(): Promise<VaultStatus>;
+  initVault(): Promise<VaultInitResult>;
+  unsealVault(unsealKey: string, token: string): Promise<VaultStatus>;
+  listSecrets(): Promise<string[]>;
+  putSecret(name: string, value: string): Promise<void>;
+  deleteSecret(name: string): Promise<void>;
+
+  listSkillLibraries(): Promise<SkillLibrary[]>;
+  createSkillLibrary(label: string, path: string): Promise<SkillLibrary>;
+  deleteSkillLibrary(id: string): Promise<void>;
+  listSkills(): Promise<Skill[]>;
+  discoverOllamaModels(baseUrl?: string): Promise<string[]>;
+
+  listAgentProfiles(): Promise<AgentProfile[]>;
+  createAgentProfile(input: AgentProfileInput): Promise<AgentProfile>;
+  deleteAgentProfile(id: string): Promise<void>;
+
+  listDeployTargets(): Promise<DeployTarget[]>;
+  createDeployTarget(input: DeployTargetInput): Promise<DeployTarget>;
+  deleteDeployTarget(id: string): Promise<void>;
+
+  updateColumn(id: string, input: UpdateColumnInput): Promise<Column>;
 }

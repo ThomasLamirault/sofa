@@ -10,16 +10,19 @@ import (
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
+	"github.com/ThomasLamirault/SoFa/internal/vault"
 )
 
 type Config struct {
 	Store    *storage.Store
+	Vault    *vault.Client
 	StaticFS fs.FS
 }
 
 type Server struct {
 	mux    *http.ServeMux
 	store  *storage.Store
+	vault  *vault.Client
 	events *eventBroker
 }
 
@@ -28,6 +31,7 @@ func New(cfg Config) *Server {
 	s := &Server{
 		mux:    mux,
 		store:  cfg.Store,
+		vault:  cfg.Vault,
 		events: newEventBroker(),
 	}
 	mux.HandleFunc("GET /health", s.handleHealth)
@@ -38,6 +42,9 @@ func New(cfg Config) *Server {
 	mux.HandleFunc("POST /api/tickets/{id}/archive", s.handleArchiveTicket)
 	mux.HandleFunc("GET /api/archive", s.handleListArchive)
 	mux.HandleFunc("GET /api/events", s.handleEvents)
+	s.registerVaultRoutes()
+	s.registerSkillRoutes()
+	s.registerConfigRoutes()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})

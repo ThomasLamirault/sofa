@@ -150,14 +150,128 @@ type Board struct {
 }
 
 type Column struct {
-	ID             string   `json:"id"`
-	BoardID        string   `json:"board_id"`
-	Stage          Stage    `json:"stage"`
-	Name           string   `json:"name"`
-	Position       int      `json:"position"`
-	MaxConcurrency int      `json:"max_concurrency"`
-	TimeoutSeconds int      `json:"timeout_seconds"`
-	Tickets        []Ticket `json:"tickets"`
+	ID               string   `json:"id"`
+	BoardID          string   `json:"board_id"`
+	Stage            Stage    `json:"stage"`
+	Name             string   `json:"name"`
+	Position         int      `json:"position"`
+	AgentProfileID   *string  `json:"agent_profile_id,omitempty"`
+	AgentProfileName string   `json:"agent_profile_name,omitempty"`
+	StagePrompt      string   `json:"stage_prompt"`
+	MaxConcurrency   int      `json:"max_concurrency"`
+	TimeoutSeconds   int      `json:"timeout_seconds"`
+	Tickets          []Ticket `json:"tickets"`
+}
+
+type UpdateColumnInput struct {
+	AgentProfileID *string `json:"agent_profile_id"`
+	ClearProfile   bool    `json:"clear_profile"`
+	StagePrompt    *string `json:"stage_prompt"`
+	MaxConcurrency *int    `json:"max_concurrency"`
+	TimeoutSeconds *int    `json:"timeout_seconds"`
+}
+
+type AgentProfile struct {
+	ID               string    `json:"id"`
+	Name             string    `json:"name"`
+	RunnerType       string    `json:"runner_type"`
+	Provider         string    `json:"provider"`
+	Model            string    `json:"model"`
+	BaseURL          string    `json:"base_url"`
+	APIKeySecretName string    `json:"api_key_secret_name"`
+	ThinkingLevel    string    `json:"thinking_level"`
+	TokenBudget      int       `json:"token_budget"`
+	SystemPrompt     string    `json:"system_prompt"`
+	SelectedSkills   []string  `json:"selected_skills"`
+	AllowedSecrets   []string  `json:"allowed_secrets"`
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
+}
+
+type AgentProfileInput struct {
+	Name             string   `json:"name"`
+	RunnerType       string   `json:"runner_type"`
+	Provider         string   `json:"provider"`
+	Model            string   `json:"model"`
+	BaseURL          string   `json:"base_url"`
+	APIKeySecretName string   `json:"api_key_secret_name"`
+	ThinkingLevel    string   `json:"thinking_level"`
+	TokenBudget      int      `json:"token_budget"`
+	SystemPrompt     string   `json:"system_prompt"`
+	SelectedSkills   []string `json:"selected_skills"`
+	AllowedSecrets   []string `json:"allowed_secrets"`
+}
+
+func (in *AgentProfileInput) NormalizeAndValidate() error {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Provider = strings.TrimSpace(in.Provider)
+	in.Model = strings.TrimSpace(in.Model)
+	in.RunnerType = strings.TrimSpace(in.RunnerType)
+	if in.RunnerType == "" {
+		in.RunnerType = "pi"
+	}
+	if in.Name == "" || in.Provider == "" || in.Model == "" || in.TokenBudget < 0 {
+		return ErrInvalidInput
+	}
+	in.SelectedSkills = normalizeTags(in.SelectedSkills)
+	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
+	return nil
+}
+
+type UpdateAgentProfileInput struct {
+	Name             *string   `json:"name"`
+	RunnerType       *string   `json:"runner_type"`
+	Provider         *string   `json:"provider"`
+	Model            *string   `json:"model"`
+	BaseURL          *string   `json:"base_url"`
+	APIKeySecretName *string   `json:"api_key_secret_name"`
+	ThinkingLevel    *string   `json:"thinking_level"`
+	TokenBudget      *int      `json:"token_budget"`
+	SystemPrompt     *string   `json:"system_prompt"`
+	SelectedSkills   *[]string `json:"selected_skills"`
+	AllowedSecrets   *[]string `json:"allowed_secrets"`
+}
+
+type DeployTarget struct {
+	ID                  string         `json:"id"`
+	Name                string         `json:"name"`
+	TargetType          string         `json:"target_type"`
+	Config              map[string]any `json:"config"`
+	Instructions        string         `json:"instructions"`
+	RequireConfirmation bool           `json:"require_confirmation"`
+	AllowedSecrets      []string       `json:"allowed_secrets"`
+	DefaultRepository   string         `json:"default_repository"`
+	CreatedAt           time.Time      `json:"created_at"`
+	UpdatedAt           time.Time      `json:"updated_at"`
+}
+
+type DeployTargetInput struct {
+	Name                string         `json:"name"`
+	TargetType          string         `json:"target_type"`
+	Config              map[string]any `json:"config"`
+	Instructions        string         `json:"instructions"`
+	RequireConfirmation *bool          `json:"require_confirmation"`
+	AllowedSecrets      []string       `json:"allowed_secrets"`
+	DefaultRepository   string         `json:"default_repository"`
+}
+
+func (in *DeployTargetInput) NormalizeAndValidate() error {
+	in.Name = strings.TrimSpace(in.Name)
+	in.TargetType = strings.TrimSpace(in.TargetType)
+	switch in.TargetType {
+	case "ssh", "lightsail", "docker-host", "custom":
+	default:
+		return ErrInvalidInput
+	}
+	if in.Name == "" {
+		return ErrInvalidInput
+	}
+	if in.Config == nil {
+		in.Config = map[string]any{}
+	}
+	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
+	in.DefaultRepository = strings.TrimSpace(in.DefaultRepository)
+	return nil
 }
 
 type Ticket struct {

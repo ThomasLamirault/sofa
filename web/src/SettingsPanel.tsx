@@ -1,0 +1,804 @@
+import { useCallback, useEffect, useState } from "react";
+import { KeyRound, Lock, Plus, RefreshCw, Trash2 } from "lucide-react";
+import type {
+  AgentProfile,
+  Board,
+  DeployTarget,
+  Skill,
+  SkillLibrary,
+  SofaAPI,
+  VaultInitResult,
+  VaultStatus,
+} from "./types";
+
+interface SettingsPanelProps {
+  api: SofaAPI;
+  board: Board | null;
+  vaultStatus: VaultStatus | null;
+  onRefreshBoard: () => Promise<void>;
+  onRefreshVaultStatus: () => Promise<void>;
+}
+
+type SettingsTab = "profiles" | "columns" | "targets" | "vault";
+
+export function SettingsPanel({
+  api,
+  board,
+  vaultStatus,
+  onRefreshBoard,
+  onRefreshVaultStatus,
+}: SettingsPanelProps) {
+  const [tab, setTab] = useState<SettingsTab>("profiles");
+  const [error, setError] = useState<string | null>(null);
+
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
+  const [targets, setTargets] = useState<DeployTarget[]>([]);
+  const [libraries, setLibraries] = useState<SkillLibrary[]>([]);
+  const [skills, setSkills] = useState<Skill[]>([]);
+  const [secrets, setSecrets] = useState<string[]>([]);
+  const [ollamaModels, setOllamaModels] = useState<string[]>([]);
+
+  // Vault state
+  const [initResult, setInitResult] = useState<VaultInitResult | null>(null);
+  const [unsealKey, setUnsealKey] = useState("");
+  const [vaultToken, setVaultToken] = useState("");
+  const [secretName, setSecretName] = useState("");
+  const [secretValue, setSecretValue] = useState("");
+
+  // Skill library form
+  const [libLabel, setLibLabel] = useState("");
+  const [libPath, setLibPath] = useState("");
+
+  // Agent Profile form
+  const [profName, setProfName] = useState("");
+  const [provider, setProvider] = useState("");
+  const [model, setModel] = useState("");
+  const [baseUrl, setBaseUrl] = useState("");
+  const [apiKeySecret, setApiKeySecret] = useState("");
+  const [thinkingLevel, setThinkingLevel] = useState("");
+  const [tokenBudget, setTokenBudget] = useState(0);
+  const [systemPrompt, setSystemPrompt] = useState("");
+  const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const [allowedSecrets, setAllowedSecrets] = useState<string[]>([]);
+
+  // Deploy Target form
+  const [targetName, setTargetName] = useState("");
+  const [targetType, setTargetType] = useState<DeployTarget["target_type"]>("ssh");
+  const [targetHost, setTargetHost] = useState("");
+  const [targetUser, setTargetUser] = useState("");
+  const [targetInstructions, setTargetInstructions] = useState("");
+  const [targetConfirm, setTargetConfirm] = useState(true);
+  const [targetDefaultRepo, setTargetDefaultRepo] = useState("");
+  const [targetSecrets, setTargetSecrets] = useState<string[]>([]);
+
+  const loadAll = useCallback(async () => {
+    try {
+      const [profs, dts, libs, sks] = await Promise.all([
+        api.listAgentProfiles(),
+        api.listDeployTargets(),
+        api.listSkillLibraries(),
+        api.listSkills(),
+      ]);
+      setProfiles(profs);
+      setTargets(dts);
+      setLibraries(libs);
+      setSkills(sks);
+      if (vaultStatus?.initialized && !vaultStatus.sealed && vaultStatus.authenticated) {
+        const secs = await api.listSecrets();
+        setSecrets(secs);
+      } else {
+        setSecrets([]);
+      }
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load settings");
+    }
+  }, [api, vaultStatus]);
+
+  useEffect(() => {
+    void loadAll();
+  }, [loadAll]);
+
+  const toggleItem = (list: string[], value: string): string[] =>
+    list.includes(value) ? list.filter((x) => x !== value) : [...list, value];
+
+  const handleInitVault = async () => {
+    try {
+      const res = await api.initVault();
+      setInitResult(res);
+      setUnsealKey(res.unseal_key);
+      setVaultToken(res.root_token);
+      await onRefreshVaultStatus();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Vault init failed");
+    }
+  };
+
+  const handleUnsealVault = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.unsealVault(unsealKey, vaultToken);
+      setUnsealKey("");
+      setVaultToken("");
+      await onRefreshVaultStatus();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Vault unseal failed");
+    }
+  };
+
+  const handleSaveSecret = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.putSecret(secretName, secretValue);
+      setSecretName("");
+      setSecretValue("");
+      setSecrets(await api.listSecrets());
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Save secret failed");
+    }
+  };
+
+  const handleAddLibrary = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createSkillLibrary(libLabel || libPath, libPath);
+      setLibLabel("");
+      setLibPath("");
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to add skill library");
+    }
+  };
+
+  const handleDiscoverOllama = async () => {
+    try {
+      const models = await api.discoverOllamaModels(baseUrl || undefined);
+      setOllamaModels(models);
+      if (models.length > 0 && !model) {
+        setModel(models[0]);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Ollama discovery failed");
+    }
+  };
+
+  const handleCreateProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createAgentProfile({
+        name: profName,
+        runner_type: "pi",
+        provider,
+        model,
+        base_url: baseUrl,
+        api_key_secret_name: apiKeySecret,
+        thinking_level: thinkingLevel,
+        token_budget: Number(tokenBudget) || 0,
+        system_prompt: systemPrompt,
+        selected_skills: selectedSkills,
+        allowed_secrets: allowedSecrets,
+      });
+      setProfName("");
+      setProvider("");
+      setModel("");
+      setBaseUrl("");
+      setApiKeySecret("");
+      setThinkingLevel("");
+      setTokenBudget(0);
+      setSystemPrompt("");
+      setSelectedSkills([]);
+      setAllowedSecrets([]);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create profile");
+    }
+  };
+
+  const handleCreateTarget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    try {
+      await api.createDeployTarget({
+        name: targetName,
+        target_type: targetType,
+        config: { host: targetHost, user: targetUser },
+        instructions: targetInstructions,
+        require_confirmation: targetConfirm,
+        allowed_secrets: targetSecrets,
+        default_repository: targetDefaultRepo,
+      });
+      setTargetName("");
+      setTargetHost("");
+      setTargetUser("");
+      setTargetInstructions("");
+      setTargetDefaultRepo("");
+      setTargetSecrets([]);
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to create deploy target");
+    }
+  };
+
+  const tabs: { key: SettingsTab; label: string }[] = [
+    { key: "profiles", label: "Agent Profiles" },
+    { key: "columns", label: "Columns" },
+    { key: "targets", label: "Deploy Targets" },
+    { key: "vault", label: "Vault" },
+  ];
+
+  return (
+    <section aria-label="Settings" className="mx-auto max-w-5xl space-y-6">
+      <div role="tablist" className="flex gap-2 border-b border-slate-800 pb-3">
+        {tabs.map((t) => (
+          <button
+            key={t.key}
+            role="tab"
+            type="button"
+            aria-selected={tab === t.key}
+            onClick={() => setTab(t.key)}
+            className={`rounded-lg px-3 py-1.5 text-sm font-medium transition ${
+              tab === t.key
+                ? "bg-indigo-600 text-white"
+                : "bg-slate-900 text-slate-300 hover:bg-slate-800"
+            }`}
+          >
+            {t.label}
+          </button>
+        ))}
+      </div>
+
+      {error && (
+        <div className="rounded-lg border border-rose-500/40 bg-rose-950/50 px-4 py-2 text-sm text-rose-200">
+          {error}
+        </div>
+      )}
+
+      {tab === "profiles" && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+            <h2 className="text-sm font-semibold text-white">Skill Libraries</h2>
+            <form onSubmit={(e) => void handleAddLibrary(e)} className="flex flex-wrap gap-2">
+              <input
+                aria-label="Skill library label"
+                value={libLabel}
+                onChange={(e) => setLibLabel(e.target.value)}
+                placeholder="Label (optional)"
+                className="w-40 rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              />
+              <input
+                aria-label="Skill library path"
+                required
+                value={libPath}
+                onChange={(e) => setLibPath(e.target.value)}
+                placeholder="/Users/thomaslamirault/.gemini/config/skills"
+                className="flex-1 min-w-[260px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+              >
+                <Plus className="h-4 w-4" />
+                Add Library
+              </button>
+            </form>
+            {libraries.length > 0 && (
+              <ul className="space-y-1 text-xs text-slate-300">
+                {libraries.map((lib) => (
+                  <li key={lib.id} className="flex items-center justify-between rounded bg-slate-950/80 px-3 py-1.5">
+                    <span>
+                      <strong>{lib.label}</strong> — <span className="text-slate-400">{lib.path}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void api.deleteSkillLibrary(lib.id).then(loadAll)}
+                      className="text-rose-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+
+          <form
+            onSubmit={(e) => void handleCreateProfile(e)}
+            className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+          >
+            <h2 className="text-sm font-semibold text-white">New Agent Profile</h2>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div>
+                <label htmlFor="prof-name" className="block text-xs text-slate-300">Profile Name</label>
+                <input
+                  id="prof-name"
+                  required
+                  value={profName}
+                  onChange={(e) => setProfName(e.target.value)}
+                  placeholder="Claude-Architect"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="prof-provider" className="block text-xs text-slate-300">Provider</label>
+                <input
+                  id="prof-provider"
+                  required
+                  value={provider}
+                  onChange={(e) => setProvider(e.target.value)}
+                  placeholder="anthropic / ollama / openai"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="prof-model" className="block text-xs text-slate-300">Model</label>
+                <div className="mt-1 flex gap-1.5">
+                  <input
+                    id="prof-model"
+                    required
+                    list="ollama-models-list"
+                    value={model}
+                    onChange={(e) => setModel(e.target.value)}
+                    placeholder="claude-sonnet-4-5"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                  />
+                  <datalist id="ollama-models-list">
+                    {ollamaModels.map((m) => (
+                      <option key={m} value={m} />
+                    ))}
+                  </datalist>
+                  <button
+                    type="button"
+                    title="Discover local Ollama models"
+                    onClick={() => void handleDiscoverOllama()}
+                    className="rounded-lg border border-slate-700 px-2 text-slate-300 hover:bg-slate-800"
+                  >
+                    <RefreshCw className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <div>
+                <label htmlFor="prof-base-url" className="block text-xs text-slate-300">Base URL (Ollama)</label>
+                <input
+                  id="prof-base-url"
+                  value={baseUrl}
+                  onChange={(e) => setBaseUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:11434"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="prof-api-secret" className="block text-xs text-slate-300">API Key Secret</label>
+                <select
+                  id="prof-api-secret"
+                  value={apiKeySecret}
+                  onChange={(e) => setApiKeySecret(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                >
+                  <option value="">None</option>
+                  {secrets.map((sec) => (
+                    <option key={sec} value={sec}>{sec}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="prof-thinking" className="block text-xs text-slate-300">Thinking Level</label>
+                <select
+                  id="prof-thinking"
+                  value={thinkingLevel}
+                  onChange={(e) => setThinkingLevel(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                >
+                  <option value="">Default</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="prof-budget" className="block text-xs text-slate-300">Token Budget</label>
+                <input
+                  id="prof-budget"
+                  type="number"
+                  min={0}
+                  value={tokenBudget}
+                  onChange={(e) => setTokenBudget(Number(e.target.value))}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label htmlFor="prof-sysprompt" className="block text-xs text-slate-300">Additional System Prompt</label>
+              <textarea
+                id="prof-sysprompt"
+                rows={2}
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              />
+            </div>
+
+            {skills.length > 0 && (
+              <div>
+                <span className="block text-xs font-medium text-slate-300 mb-1">Skills</span>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                  {skills.map((sk) => (
+                    <label
+                      key={sk.path}
+                      className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-200"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={selectedSkills.includes(sk.path)}
+                        onChange={() => setSelectedSkills((cur) => toggleItem(cur, sk.path))}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>{sk.name}</strong>
+                        {sk.description && <span className="block text-slate-400">{sk.description}</span>}
+                      </span>
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {secrets.length > 0 && (
+              <div>
+                <span className="block text-xs font-medium text-slate-300 mb-1">Allowed Vault Secrets</span>
+                <div className="flex flex-wrap gap-2">
+                  {secrets.map((sec) => (
+                    <label
+                      key={sec}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={allowedSecrets.includes(sec)}
+                        onChange={() => setAllowedSecrets((cur) => toggleItem(cur, sec))}
+                      />
+                      {sec}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+            >
+              Create Profile
+            </button>
+          </form>
+
+          <div className="space-y-2">
+            {profiles.map((p) => (
+              <div
+                key={p.id}
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
+              >
+                <div>
+                  <p className="text-sm font-semibold text-white">{p.name}</p>
+                  <p className="text-xs text-slate-400">
+                    {p.provider} / {p.model} · {p.selected_skills.length} skills · {p.allowed_secrets.length} secrets
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void api.deleteAgentProfile(p.id).then(loadAll)}
+                  className="text-rose-400 hover:text-rose-300"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "columns" && (
+        <div className="space-y-3">
+          {(board?.columns ?? []).map((col) => (
+            <div
+              key={col.id}
+              className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <h3 className="text-sm font-semibold text-white">{col.name}</h3>
+                <div className="flex flex-wrap items-center gap-3">
+                  <label className="text-xs text-slate-300">
+                    {col.name} Agent Profile
+                    <select
+                      aria-label={`${col.name} Agent Profile`}
+                      value={col.agent_profile_id ?? ""}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        void api
+                          .updateColumn(col.id, val ? { agent_profile_id: val } : { clear_profile: true })
+                          .then(onRefreshBoard);
+                      }}
+                      className="ml-2 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-xs text-white"
+                    >
+                      <option value="">Unassigned</option>
+                      {profiles.map((p) => (
+                        <option key={p.id} value={p.id}>{p.name}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="text-xs text-slate-300">
+                    Concurrency
+                    <input
+                      type="number"
+                      min={1}
+                      defaultValue={col.max_concurrency}
+                      onBlur={(e) =>
+                        void api
+                          .updateColumn(col.id, { max_concurrency: Number(e.target.value) || 1 })
+                          .then(onRefreshBoard)
+                      }
+                      className="ml-2 w-16 rounded-lg border border-slate-700 bg-slate-950 px-2 py-1 text-xs text-white"
+                    />
+                  </label>
+                </div>
+              </div>
+              <textarea
+                aria-label={`${col.name} Stage Prompt`}
+                rows={2}
+                defaultValue={col.stage_prompt}
+                placeholder={`Stage instructions for ${col.name}...`}
+                onBlur={(e) =>
+                  void api.updateColumn(col.id, { stage_prompt: e.target.value }).then(onRefreshBoard)
+                }
+                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-xs text-white"
+              />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {tab === "targets" && (
+        <div className="space-y-6">
+          <form
+            onSubmit={(e) => void handleCreateTarget(e)}
+            className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+          >
+            <h2 className="text-sm font-semibold text-white">New Deploy Target</h2>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+              <div>
+                <label htmlFor="dt-name" className="block text-xs text-slate-300">Target Name</label>
+                <input
+                  id="dt-name"
+                  required
+                  value={targetName}
+                  onChange={(e) => setTargetName(e.target.value)}
+                  placeholder="prod-lightsail"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="dt-type" className="block text-xs text-slate-300">Target Type</label>
+                <select
+                  id="dt-type"
+                  value={targetType}
+                  onChange={(e) => setTargetType(e.target.value as DeployTarget["target_type"])}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                >
+                  <option value="ssh">SSH VM</option>
+                  <option value="lightsail">AWS Lightsail</option>
+                  <option value="docker-host">Docker Host</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="dt-host" className="block text-xs text-slate-300">Host</label>
+                <input
+                  id="dt-host"
+                  value={targetHost}
+                  onChange={(e) => setTargetHost(e.target.value)}
+                  placeholder="10.0.0.5"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="dt-user" className="block text-xs text-slate-300">User</label>
+                <input
+                  id="dt-user"
+                  value={targetUser}
+                  onChange={(e) => setTargetUser(e.target.value)}
+                  placeholder="ubuntu"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="dt-instructions" className="block text-xs text-slate-300">Build & Deploy Instructions</label>
+              <textarea
+                id="dt-instructions"
+                rows={2}
+                value={targetInstructions}
+                onChange={(e) => setTargetInstructions(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              />
+            </div>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={targetConfirm}
+                  onChange={(e) => setTargetConfirm(e.target.checked)}
+                />
+                Require human confirmation before deploy
+              </label>
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+              >
+                Create Target
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            {targets.map((dt) => (
+              <div
+                key={dt.id}
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
+              >
+                <div>
+                  <p className="text-sm font-semibold text-white">{dt.name}</p>
+                  <p className="text-xs text-slate-400">
+                    {dt.target_type} · {dt.require_confirmation ? "confirmation required" : "auto-confirm"}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void api.deleteDeployTarget(dt.id).then(loadAll)}
+                  className="text-rose-400 hover:text-rose-300"
+                >
+                  <Trash2 className="h-4 w-4" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {tab === "vault" && (
+        <div className="space-y-6">
+          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="h-4 w-4 text-indigo-400" />
+                <h2 className="text-sm font-semibold text-white">OpenBao Vault</h2>
+              </div>
+              <span className="text-xs text-slate-400">
+                {!vaultStatus?.initialized
+                  ? "Uninitialized"
+                  : vaultStatus.sealed
+                    ? "Sealed"
+                    : vaultStatus.authenticated
+                      ? "Unlocked"
+                      : "Token Required"}
+              </span>
+            </div>
+
+            {!vaultStatus?.initialized && (
+              <button
+                type="button"
+                onClick={() => void handleInitVault()}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+              >
+                Initialize Vault (Shamir 1-Key)
+              </button>
+            )}
+
+            {initResult && (
+              <div className="rounded-lg border border-amber-500/40 bg-amber-950/40 p-3 text-xs text-amber-200 space-y-1">
+                <p className="font-semibold">Save these credentials now (shown once):</p>
+                <p>Unseal Key: <code className="select-all">{initResult.unseal_key}</code></p>
+                <p>Root Token: <code className="select-all">{initResult.root_token}</code></p>
+              </div>
+            )}
+
+            {(!vaultStatus || vaultStatus.sealed || !vaultStatus.authenticated) && (
+              <form onSubmit={(e) => void handleUnsealVault(e)} className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div>
+                  <label htmlFor="vault-unseal-key" className="block text-xs text-slate-300">Unseal Key</label>
+                  <input
+                    id="vault-unseal-key"
+                    type="password"
+                    value={unsealKey}
+                    onChange={(e) => setUnsealKey(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="vault-token" className="block text-xs text-slate-300">Vault Token</label>
+                  <input
+                    id="vault-token"
+                    type="password"
+                    value={vaultToken}
+                    onChange={(e) => setVaultToken(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+                  >
+                    Unseal Vault
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
+
+          {vaultStatus?.initialized && !vaultStatus.sealed && vaultStatus.authenticated && (
+            <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4">
+              <h3 className="text-sm font-semibold text-white">Secrets (KV v2)</h3>
+              <form onSubmit={(e) => void handleSaveSecret(e)} className="grid grid-cols-1 gap-3 md:grid-cols-3">
+                <div>
+                  <label htmlFor="secret-name" className="block text-xs text-slate-300">Secret Name</label>
+                  <input
+                    id="secret-name"
+                    required
+                    value={secretName}
+                    onChange={(e) => setSecretName(e.target.value)}
+                    placeholder="anthropic-api-key"
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="secret-value" className="block text-xs text-slate-300">Secret Value</label>
+                  <input
+                    id="secret-value"
+                    type="password"
+                    required
+                    value={secretValue}
+                    onChange={(e) => setSecretValue(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="submit"
+                    className="w-full rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+                  >
+                    Save Secret
+                  </button>
+                </div>
+              </form>
+
+              <ul className="space-y-1.5">
+                {secrets.map((sec) => (
+                  <li
+                    key={sec}
+                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-sm text-slate-200"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <KeyRound className="h-3.5 w-3.5 text-indigo-400" />
+                      {sec}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void api.deleteSecret(sec).then(loadAll)}
+                      className="text-rose-400 hover:text-rose-300"
+                    >
+                      <Trash2 className="h-4 w-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}

@@ -9,8 +9,9 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import { Archive, ArrowLeft, Plus, X } from "lucide-react";
+import { Archive, ArrowLeft, Lock, Plus, Settings, X } from "lucide-react";
 import { httpSofaAPI } from "./api";
+import { SettingsPanel } from "./SettingsPanel";
 import type {
   Board,
   BoardFilter,
@@ -20,6 +21,7 @@ import type {
   SofaAPI,
   Stage,
   Ticket,
+  VaultStatus,
 } from "./types";
 
 interface AppProps {
@@ -104,14 +106,21 @@ function BoardColumn({
         isOver ? "border-indigo-400 bg-indigo-950/30" : "border-slate-800"
       }`}
     >
-      <header className="mb-3 flex items-center justify-between">
-        <div className="flex items-center gap-2">
-          <h2 className="text-sm font-semibold tracking-wide text-slate-100">{column.name}</h2>
-          <span className="rounded-full bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
-            {column.tickets.length}
-          </span>
+      <header className="mb-3 space-y-1">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <h2 className="text-sm font-semibold tracking-wide text-slate-100">{column.name}</h2>
+            <span className="rounded-full bg-slate-800 px-2 py-0.5 text-xs text-slate-300">
+              {column.tickets.length}
+            </span>
+          </div>
+          <span className="text-[11px] text-slate-500">max {column.max_concurrency}</span>
         </div>
-        <span className="text-[11px] text-slate-500">max {column.max_concurrency}</span>
+        {column.agent_profile_name && (
+          <p className="truncate rounded bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
+            {column.agent_profile_name}
+          </p>
+        )}
       </header>
       <div className="flex flex-1 flex-col gap-2.5">
         {column.tickets.map((ticket) => (
@@ -124,8 +133,9 @@ function BoardColumn({
 
 export default function App({ api = httpSofaAPI }: AppProps) {
   const [board, setBoard] = useState<Board | null>(null);
-  const [archiveView, setArchiveView] = useState(false);
+  const [view, setView] = useState<"board" | "archive" | "settings">("board");
   const [archivedTickets, setArchivedTickets] = useState<Ticket[]>([]);
+  const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -183,24 +193,36 @@ export default function App({ api = httpSofaAPI }: AppProps) {
     }
   }, [api]);
 
+  const refreshVaultStatus = useCallback(async () => {
+    try {
+      setVaultStatus(await api.getVaultStatus());
+    } catch {
+      // Vault may be offline or not configured in dev
+    }
+  }, [api]);
+
   useEffect(() => {
     void refreshBoard();
   }, [refreshBoard]);
 
   useEffect(() => {
-    if (archiveView) {
+    void refreshVaultStatus();
+  }, [refreshVaultStatus]);
+
+  useEffect(() => {
+    if (view === "archive") {
       void refreshArchive();
     }
-  }, [archiveView, refreshArchive]);
+  }, [view, refreshArchive]);
 
   useEffect(() => {
     return api.subscribeEvents(() => {
       void refreshBoard();
-      if (archiveView) {
+      if (view === "archive") {
         void refreshArchive();
       }
     });
-  }, [api, refreshBoard, refreshArchive, archiveView]);
+  }, [api, refreshBoard, refreshArchive, view]);
 
   const knownTags = useMemo(() => {
     const set = new Set<string>();
@@ -293,7 +315,7 @@ export default function App({ api = httpSofaAPI }: AppProps) {
     await api.archiveTicket(selectedTicket.id);
     setSelectedTicket(null);
     await refreshBoard();
-    if (archiveView) {
+    if (view === "archive") {
       await refreshArchive();
     }
   };
@@ -367,10 +389,10 @@ export default function App({ api = httpSofaAPI }: AppProps) {
 
           <button
             type="button"
-            onClick={() => setArchiveView((v) => !v)}
+            onClick={() => setView((v) => (v === "archive" ? "board" : "archive"))}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
           >
-            {archiveView ? (
+            {view === "archive" ? (
               <>
                 <ArrowLeft className="h-4 w-4" />
                 Back to Board
@@ -379,6 +401,24 @@ export default function App({ api = httpSofaAPI }: AppProps) {
               <>
                 <Archive className="h-4 w-4" />
                 Archive
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setView((v) => (v === "settings" ? "board" : "settings"))}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+          >
+            {view === "settings" ? (
+              <>
+                <ArrowLeft className="h-4 w-4" />
+                Back to Board
+              </>
+            ) : (
+              <>
+                <Settings className="h-4 w-4" />
+                Settings
               </>
             )}
           </button>
@@ -394,6 +434,26 @@ export default function App({ api = httpSofaAPI }: AppProps) {
         </div>
       </header>
 
+      {vaultStatus && (!vaultStatus.initialized || vaultStatus.sealed || !vaultStatus.authenticated) && (
+        <div className="flex items-center justify-between border-b border-amber-500/30 bg-amber-950/40 px-6 py-2 text-xs text-amber-200">
+          <span className="inline-flex items-center gap-2">
+            <Lock className="h-3.5 w-3.5" />
+            {!vaultStatus.initialized
+              ? "OpenBao Vault is uninitialized."
+              : vaultStatus.sealed
+                ? "OpenBao Vault is sealed — unseal it in Settings to use secrets."
+                : "OpenBao Vault requires a token — unlock it in Settings."}
+          </span>
+          <button
+            type="button"
+            onClick={() => setView("settings")}
+            className="rounded border border-amber-400/40 px-2 py-0.5 text-xs font-medium text-amber-100 hover:bg-amber-900/40"
+          >
+            Unlock Vault
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="mx-6 mt-4 rounded-lg border border-rose-500/40 bg-rose-950/50 px-4 py-2 text-sm text-rose-200">
           {error}
@@ -401,7 +461,15 @@ export default function App({ api = httpSofaAPI }: AppProps) {
       )}
 
       <main className="flex-1 overflow-x-auto p-6">
-        {archiveView ? (
+        {view === "settings" ? (
+          <SettingsPanel
+            api={api}
+            board={board}
+            vaultStatus={vaultStatus}
+            onRefreshBoard={refreshBoard}
+            onRefreshVaultStatus={refreshVaultStatus}
+          />
+        ) : view === "archive" ? (
           <section aria-label="Archive" className="mx-auto max-w-4xl space-y-3">
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-white">Archive (Read-Only)</h2>

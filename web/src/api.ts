@@ -1,11 +1,21 @@
 import type {
+  AgentProfile,
+  AgentProfileInput,
   Board,
   BoardFilter,
+  Column,
   CreateTicketInput,
+  DeployTarget,
+  DeployTargetInput,
+  Skill,
+  SkillLibrary,
   SofaAPI,
   Stage,
   Ticket,
+  UpdateColumnInput,
   UpdateTicketInput,
+  VaultInitResult,
+  VaultStatus,
 } from "./types";
 
 async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
@@ -16,6 +26,9 @@ async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const text = await res.text();
     throw new Error(text || `HTTP ${res.status}`);
+  }
+  if (res.status === 204) {
+    return undefined as T;
   }
   return (await res.json()) as T;
 }
@@ -67,7 +80,13 @@ export const httpSofaAPI: SofaAPI = {
       return () => {};
     }
     const es = new EventSource("/api/events");
-    const types = ["ticket.created", "ticket.updated", "ticket.moved", "ticket.archived"];
+    const types = [
+      "ticket.created",
+      "ticket.updated",
+      "ticket.moved",
+      "ticket.archived",
+      "column.updated",
+    ];
     const handler = (ev: Event) => onEvent(ev.type);
     for (const t of types) {
       es.addEventListener(t, handler);
@@ -78,5 +97,104 @@ export const httpSofaAPI: SofaAPI = {
       }
       es.close();
     };
+  },
+
+  getVaultStatus(): Promise<VaultStatus> {
+    return requestJSON<VaultStatus>("/api/vault/status");
+  },
+
+  initVault(): Promise<VaultInitResult> {
+    return requestJSON<VaultInitResult>("/api/vault/init", { method: "POST" });
+  },
+
+  unsealVault(unsealKey: string, token: string): Promise<VaultStatus> {
+    return requestJSON<VaultStatus>("/api/vault/unseal", {
+      method: "POST",
+      body: JSON.stringify({ unseal_key: unsealKey, token }),
+    });
+  },
+
+  listSecrets(): Promise<string[]> {
+    return requestJSON<string[]>("/api/vault/secrets");
+  },
+
+  async putSecret(name: string, value: string): Promise<void> {
+    await requestJSON(`/api/vault/secrets/${encodeURIComponent(name)}`, {
+      method: "PUT",
+      body: JSON.stringify({ value }),
+    });
+  },
+
+  async deleteSecret(name: string): Promise<void> {
+    await requestJSON(`/api/vault/secrets/${encodeURIComponent(name)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listSkillLibraries(): Promise<SkillLibrary[]> {
+    return requestJSON<SkillLibrary[]>("/api/skill-libraries");
+  },
+
+  createSkillLibrary(label: string, path: string): Promise<SkillLibrary> {
+    return requestJSON<SkillLibrary>("/api/skill-libraries", {
+      method: "POST",
+      body: JSON.stringify({ label, path }),
+    });
+  },
+
+  async deleteSkillLibrary(id: string): Promise<void> {
+    await requestJSON(`/api/skill-libraries/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listSkills(): Promise<Skill[]> {
+    return requestJSON<Skill[]>("/api/skills");
+  },
+
+  discoverOllamaModels(baseUrl?: string): Promise<string[]> {
+    const qs = baseUrl ? `?base_url=${encodeURIComponent(baseUrl)}` : "";
+    return requestJSON<string[]>(`/api/providers/ollama/models${qs}`);
+  },
+
+  listAgentProfiles(): Promise<AgentProfile[]> {
+    return requestJSON<AgentProfile[]>("/api/agent-profiles");
+  },
+
+  createAgentProfile(input: AgentProfileInput): Promise<AgentProfile> {
+    return requestJSON<AgentProfile>("/api/agent-profiles", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteAgentProfile(id: string): Promise<void> {
+    await requestJSON(`/api/agent-profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listDeployTargets(): Promise<DeployTarget[]> {
+    return requestJSON<DeployTarget[]>("/api/deploy-targets");
+  },
+
+  createDeployTarget(input: DeployTargetInput): Promise<DeployTarget> {
+    return requestJSON<DeployTarget>("/api/deploy-targets", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteDeployTarget(id: string): Promise<void> {
+    await requestJSON(`/api/deploy-targets/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  updateColumn(id: string, input: UpdateColumnInput): Promise<Column> {
+    return requestJSON<Column>(`/api/columns/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
   },
 };

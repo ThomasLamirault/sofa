@@ -68,6 +68,20 @@ services:
       timeout: 5s
       retries: 10
 
+  openbao-test:
+    image: quay.io/openbao/openbao:2.1.0
+    restart: unless-stopped
+    command: ["server"]
+    ports:
+      - "${SOFA_OPENBAO_TEST_PORT:-18200}:8200"
+    volumes:
+      - ./openbao/config-test.hcl:/openbao/config/config.hcl:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:8200/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
 volumes:
   postgres_data:
   openbao_data:

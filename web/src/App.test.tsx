@@ -2,9 +2,29 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import App from "./App";
-import type { Board, BoardFilter, CreateTicketInput, SofaAPI, Stage, Ticket, UpdateTicketInput } from "./types";
+import type {
+  AgentProfile,
+  AgentProfileInput,
+  Board,
+  BoardFilter,
+  Column,
+  CreateTicketInput,
+  DeployTarget,
+  DeployTargetInput,
+  Skill,
+  SkillLibrary,
+  SofaAPI,
+  Stage,
+  Ticket,
+  UpdateColumnInput,
+  UpdateTicketInput,
+  VaultStatus,
+} from "./types";
 
-function makeInMemoryAPI(initialTickets: Ticket[] = []): {
+function makeInMemoryAPI(
+  initialTickets: Ticket[] = [],
+  opts?: { vaultStatus?: VaultStatus; discoveredSkills?: Skill[] },
+): {
   api: SofaAPI;
   emitEvent: (eventType: string) => void;
 } {
@@ -12,13 +32,24 @@ function makeInMemoryAPI(initialTickets: Ticket[] = []): {
   const tickets: Ticket[] = initialTickets.map((t) => ({ ...t, tags: [...t.tags] }));
   const listeners = new Set<(eventType: string) => void>();
 
-  const stageMeta: { stage: Stage; name: string }[] = [
-    { stage: "draft", name: "Draft" },
-    { stage: "design", name: "Design" },
-    { stage: "implement", name: "Implement" },
-    { stage: "test", name: "Test" },
-    { stage: "deploy", name: "Deploy" },
-    { stage: "done", name: "Done" },
+  let vaultStatus: VaultStatus = opts?.vaultStatus ?? {
+    initialized: true,
+    sealed: false,
+    authenticated: true,
+  };
+  const secrets = new Map<string, string>();
+  const libraries: SkillLibrary[] = [];
+  const discoveredSkills: Skill[] = opts?.discoveredSkills ?? [];
+  const profiles: AgentProfile[] = [];
+  const targets: DeployTarget[] = [];
+
+  const columns: Omit<Column, "tickets">[] = [
+    { id: "col-draft", board_id: "board-1", stage: "draft", name: "Draft", position: 0, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
+    { id: "col-design", board_id: "board-1", stage: "design", name: "Design", position: 1, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
+    { id: "col-implement", board_id: "board-1", stage: "implement", name: "Implement", position: 2, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
+    { id: "col-test", board_id: "board-1", stage: "test", name: "Test", position: 3, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
+    { id: "col-deploy", board_id: "board-1", stage: "deploy", name: "Deploy", position: 4, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
+    { id: "col-done", board_id: "board-1", stage: "done", name: "Done", position: 5, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
   ];
 
   const priorityRank: Record<Ticket["priority"], number> = { high: 0, medium: 1, low: 2 };
@@ -38,18 +69,16 @@ function makeInMemoryAPI(initialTickets: Ticket[] = []): {
         id: "board-1",
         name: "SoFa",
         created_at: "2026-11-28T00:00:00Z",
-        columns: stageMeta.map((m, pos) => ({
-          id: `col-${m.stage}`,
-          board_id: "board-1",
-          stage: m.stage,
-          name: m.name,
-          position: pos,
-          max_concurrency: 1,
-          timeout_seconds: 1800,
-          tickets: active
-            .filter((t) => t.stage === m.stage)
-            .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]),
-        })),
+        columns: columns.map((col) => {
+          const prof = profiles.find((p) => p.id === col.agent_profile_id);
+          return {
+            ...col,
+            agent_profile_name: prof?.name ?? "",
+            tickets: active
+              .filter((t) => t.stage === col.stage)
+              .sort((a, b) => priorityRank[a.priority] - priorityRank[b.priority]),
+          };
+        }),
       };
     },
     async createTicket(input: CreateTicketInput): Promise<Ticket> {
@@ -104,6 +133,86 @@ function makeInMemoryAPI(initialTickets: Ticket[] = []): {
     subscribeEvents(onEvent: (eventType: string) => void): () => void {
       listeners.add(onEvent);
       return () => listeners.delete(onEvent);
+    },
+
+    async getVaultStatus(): Promise<VaultStatus> {
+      return { ...vaultStatus };
+    },
+    async initVault() {
+      vaultStatus = { initialized: true, sealed: true, authenticated: false };
+      return { unseal_key: "unseal-key-1", root_token: "root-token-1" };
+    },
+    async unsealVault(unsealKey: string, token: string): Promise<VaultStatus> {
+      if (unsealKey) vaultStatus.sealed = false;
+      if (token) vaultStatus.authenticated = true;
+      return { ...vaultStatus };
+    },
+    async listSecrets(): Promise<string[]> {
+      if (vaultStatus.sealed || !vaultStatus.authenticated) return [];
+      return Array.from(secrets.keys()).sort();
+    },
+    async putSecret(name: string, value: string): Promise<void> {
+      secrets.set(name, value);
+    },
+    async deleteSecret(name: string): Promise<void> {
+      secrets.delete(name);
+    },
+
+    async listSkillLibraries(): Promise<SkillLibrary[]> {
+      return [...libraries];
+    },
+    async createSkillLibrary(label: string, path: string): Promise<SkillLibrary> {
+      const lib = { id: `lib-${libraries.length + 1}`, label, path };
+      libraries.push(lib);
+      return lib;
+    },
+    async deleteSkillLibrary(id: string): Promise<void> {
+      const idx = libraries.findIndex((l) => l.id === id);
+      if (idx >= 0) libraries.splice(idx, 1);
+    },
+    async listSkills(): Promise<Skill[]> {
+      return libraries.length > 0 ? [...discoveredSkills] : [];
+    },
+    async discoverOllamaModels(): Promise<string[]> {
+      return ["qwen2.5-coder:32b"];
+    },
+
+    async listAgentProfiles(): Promise<AgentProfile[]> {
+      return profiles.map((p) => ({ ...p }));
+    },
+    async createAgentProfile(input: AgentProfileInput): Promise<AgentProfile> {
+      const prof: AgentProfile = { ...input, id: `prof-${profiles.length + 1}` };
+      profiles.push(prof);
+      return prof;
+    },
+    async deleteAgentProfile(id: string): Promise<void> {
+      const idx = profiles.findIndex((p) => p.id === id);
+      if (idx >= 0) profiles.splice(idx, 1);
+    },
+
+    async listDeployTargets(): Promise<DeployTarget[]> {
+      return targets.map((t) => ({ ...t }));
+    },
+    async createDeployTarget(input: DeployTargetInput): Promise<DeployTarget> {
+      const dt: DeployTarget = { ...input, id: `dt-${targets.length + 1}` };
+      targets.push(dt);
+      return dt;
+    },
+    async deleteDeployTarget(id: string): Promise<void> {
+      const idx = targets.findIndex((t) => t.id === id);
+      if (idx >= 0) targets.splice(idx, 1);
+    },
+
+    async updateColumn(id: string, input: UpdateColumnInput): Promise<Column> {
+      const col = columns.find((c) => c.id === id);
+      if (!col) throw new Error("not found");
+      if (input.clear_profile) col.agent_profile_id = null;
+      else if (input.agent_profile_id !== undefined) col.agent_profile_id = input.agent_profile_id;
+      if (input.stage_prompt !== undefined) col.stage_prompt = input.stage_prompt;
+      if (input.max_concurrency !== undefined) col.max_concurrency = input.max_concurrency;
+      if (input.timeout_seconds !== undefined) col.timeout_seconds = input.timeout_seconds;
+      const prof = profiles.find((p) => p.id === col.agent_profile_id);
+      return { ...col, agent_profile_name: prof?.name ?? "", tickets: [] };
     },
   };
 
@@ -184,16 +293,13 @@ describe("SoFa Kanban Board", () => {
     expect(await screen.findByText("Design Temporal workflow")).toBeInTheDocument();
     expect(screen.getByText("Ship landing page")).toBeInTheDocument();
 
-    // Filter by tag
     await user.type(screen.getByLabelText(/filter by tag/i), "temporal");
     expect(await screen.findByText("Design Temporal workflow")).toBeInTheDocument();
     expect(screen.queryByText("Ship landing page")).not.toBeInTheDocument();
 
-    // Clear filter
     await user.clear(screen.getByLabelText(/filter by tag/i));
     expect(await screen.findByText("Ship landing page")).toBeInTheDocument();
 
-    // Open ticket in Done, edit its title, and reopen it back into Implement
     await user.click(screen.getByText("Ship landing page"));
     const dialog = await screen.findByRole("dialog", { name: /ticket details/i });
     const titleInput = within(dialog).getByLabelText(/title/i);
@@ -232,22 +338,18 @@ describe("SoFa Kanban Board", () => {
 
     render(<App api={api} />);
 
-    // Open ticket in Implement and archive it
     await user.click(await screen.findByText("Deprecated experiment"));
     const dialog = await screen.findByRole("dialog", { name: /ticket details/i });
     await user.click(within(dialog).getByRole("button", { name: /archive ticket/i }));
 
-    // Removed from active board
     expect(screen.queryByText("Deprecated experiment")).not.toBeInTheDocument();
 
-    // Open Archive panel and verify read-only display
     await user.click(screen.getByRole("button", { name: /archive/i }));
     const archivePanel = await screen.findByRole("region", { name: /archive/i });
     expect(await within(archivePanel).findByText("Deprecated experiment")).toBeInTheDocument();
     expect(within(archivePanel).queryByRole("button", { name: /save changes/i })).not.toBeInTheDocument();
     expect(within(archivePanel).queryByRole("button", { name: /archive ticket/i })).not.toBeInTheDocument();
 
-    // Switch back to board and simulate an external SSE ticket.created event
     await user.click(screen.getByRole("button", { name: /back to board/i }));
     await api.createTicket({
       title: "Arrived via SSE",
@@ -260,5 +362,69 @@ describe("SoFa Kanban Board", () => {
 
     const draftCol = await screen.findByRole("region", { name: "Draft" });
     expect(await within(draftCol).findByText("Arrived via SSE")).toBeInTheDocument();
+  });
+
+  it("unseals Vault, saves a secret, creates an Agent Profile with skills, assigns it to Design, and creates a Deploy Target", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI([], {
+      vaultStatus: { initialized: true, sealed: true, authenticated: false },
+      discoveredSkills: [
+        {
+          name: "grill-with-docs",
+          description: "Stress-test design specs",
+          path: "/Users/thomaslamirault/.gemini/config/skills/grill-with-docs",
+          library_id: "lib-1",
+        },
+      ],
+    });
+
+    render(<App api={api} />);
+
+    // Sealed Vault banner is visible
+    expect(await screen.findByText(/vault is sealed/i)).toBeInTheDocument();
+
+    // Open Settings -> Vault tab, unseal, and store a secret
+    await user.click(screen.getByRole("button", { name: /settings/i }));
+    await user.click(screen.getByRole("tab", { name: /vault/i }));
+
+    await user.type(screen.getByLabelText(/unseal key/i), "my-unseal-key");
+    await user.type(screen.getByLabelText(/vault token/i), "my-root-token");
+    await user.click(screen.getByRole("button", { name: /unseal vault/i }));
+
+    await user.type(screen.getByLabelText(/secret name/i), "anthropic-api-key");
+    await user.type(screen.getByLabelText(/secret value/i), "sk-ant-123");
+    await user.click(screen.getByRole("button", { name: /save secret/i }));
+    expect(await screen.findByText("anthropic-api-key")).toBeInTheDocument();
+
+    // Agent Profiles tab: add Skill Library, check skill & secret, create profile
+    await user.click(screen.getByRole("tab", { name: /agent profiles/i }));
+    await user.type(screen.getByLabelText(/skill library path/i), "/Users/thomaslamirault/.gemini/config/skills");
+    await user.click(screen.getByRole("button", { name: /add library/i }));
+    expect(await screen.findByLabelText(/grill-with-docs/i)).toBeInTheDocument();
+
+    await user.type(screen.getByLabelText(/profile name/i), "Claude-Architect");
+    await user.type(screen.getByLabelText(/provider/i), "anthropic");
+    await user.type(screen.getByLabelText(/^model$/i), "claude-sonnet-4-5");
+    await user.click(screen.getByLabelText(/grill-with-docs/i));
+    await user.click(screen.getByLabelText(/anthropic-api-key/i));
+    await user.click(screen.getByRole("button", { name: /create profile/i }));
+    expect(await screen.findByText("Claude-Architect")).toBeInTheDocument();
+
+    // Columns tab: assign Claude-Architect to Design
+    await user.click(screen.getByRole("tab", { name: /columns/i }));
+    const designSelect = await screen.findByLabelText(/design agent profile/i);
+    await user.selectOptions(designSelect, "prof-1");
+
+    // Deploy Targets tab: create prod-lightsail
+    await user.click(screen.getByRole("tab", { name: /deploy targets/i }));
+    await user.type(screen.getByLabelText(/target name/i), "prod-lightsail");
+    await user.selectOptions(screen.getByLabelText(/target type/i), "lightsail");
+    await user.click(screen.getByRole("button", { name: /create target/i }));
+    expect(await screen.findByText("prod-lightsail")).toBeInTheDocument();
+
+    // Return to Board and verify Design column shows assigned profile name
+    await user.click(screen.getByRole("button", { name: /back to board/i }));
+    const designCol = await screen.findByRole("region", { name: "Design" });
+    expect(await within(designCol).findByText("Claude-Architect")).toBeInTheDocument();
   });
 });

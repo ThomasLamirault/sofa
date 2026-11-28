@@ -45,7 +45,7 @@ func (s *Store) Close() {
 }
 
 func (s *Store) ResetForTest(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE tickets, columns, boards CASCADE`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE tickets, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
 		return fmt.Errorf("truncate tables: %w", err)
 	}
 	return s.ensureDefaultBoard(ctx)
@@ -162,8 +162,13 @@ func (s *Store) GetDefaultBoard(ctx context.Context, filter board.BoardFilter) (
 	}
 
 	colRows, err := s.pool.Query(ctx,
-		`SELECT id, board_id, stage_key, name, position, max_concurrency, timeout_seconds
-		 FROM columns WHERE board_id = $1 ORDER BY position ASC`,
+		`SELECT c.id, c.board_id, c.stage_key, c.name, c.position,
+		        c.agent_profile_id, COALESCE(ap.name, ''), c.stage_prompt,
+		        c.max_concurrency, c.timeout_seconds
+		 FROM columns c
+		 LEFT JOIN agent_profiles ap ON ap.id = c.agent_profile_id
+		 WHERE c.board_id = $1
+		 ORDER BY c.position ASC`,
 		b.ID,
 	)
 	if err != nil {
@@ -175,7 +180,11 @@ func (s *Store) GetDefaultBoard(ctx context.Context, filter board.BoardFilter) (
 	for colRows.Next() {
 		var c board.Column
 		var stageKey string
-		if err := colRows.Scan(&c.ID, &c.BoardID, &stageKey, &c.Name, &c.Position, &c.MaxConcurrency, &c.TimeoutSeconds); err != nil {
+		if err := colRows.Scan(
+			&c.ID, &c.BoardID, &stageKey, &c.Name, &c.Position,
+			&c.AgentProfileID, &c.AgentProfileName, &c.StagePrompt,
+			&c.MaxConcurrency, &c.TimeoutSeconds,
+		); err != nil {
 			return board.Board{}, err
 		}
 		c.Stage = board.Stage(stageKey)

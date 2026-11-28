@@ -10,7 +10,7 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 - [x] Initialisation du dépôt Git local et rédaction de `ARCHITECTURE.md` et `PLAN.md`.
 - [x] Session `domain-modeling` : création de `GLOSSARY.md` (langage ubiquitaire) et des ADRs fondateurs dans `docs/adr/`.
-- [ ] Création et push sur le dépôt GitHub public `SoFa` (en attente de `gh auth login`).
+- [x] Création et push sur le dépôt GitHub public `SoFa` (`https://github.com/ThomasLamirault/sofa`).
 - [x] `deploy/docker/docker-compose.yml` : PostgreSQL 16 (bases `temporal`, `temporal_visibility`, `sofa`, `sofa_test`), Temporal Server + Web UI, OpenBao persistant (config HCL + volume).
 - [x] Scaffold du module Go (`go.mod`, `cmd/sofa`), du frontend (`web/` Vite + React + TS + Tailwind), de l'intégration `go:embed` et du `Makefile` (`make infra-up`, `make dev`, `make build`, `make test`).
 
@@ -36,12 +36,12 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 **Objectif** : gérer les secrets dans OpenBao, scanner les skills locaux et configurer profils IA, colonnes et cibles de déploiement.
 
-- [ ] Client OpenBao (`internal/vault`) : statut sealed/initialized, init Shamir 1 clé, unseal, CRUD KV v2 sous `secret/sofa/`.
-- [ ] Commande CLI `sofa unseal` (saisie interactive ou lecture Keychain macOS).
-- [ ] Scanner de skills (`internal/skills`) : gestion des dossiers racines (ex : `/Users/thomaslamirault/.gemini/config/skills`), lecture du frontmatter `SKILL.md`, API de liste des skills disponibles.
-- [ ] API CRUD `ai_profiles` + proxy de découverte des modèles Ollama locaux (`GET /api/providers/ollama/models`).
-- [ ] API CRUD `deploy_targets` et mise à jour de configuration par colonne (profil IA par nom, prompt d'étape, concurrence max, timeout).
-- [ ] UI Panneau de configuration : onglets **Profils IA**, **Colonnes**, **Cibles Deploy** et **Vault (OpenBao)** + bandeau d'unseal au démarrage.
+- [x] Client OpenBao (`internal/vault`) : statut sealed/initialized, init Shamir 1 clé, unseal, CRUD KV v2 sous `secret/sofa/`.
+- [x] Commande CLI `sofa unseal` (saisie interactive ou lecture Keychain macOS).
+- [x] Scanner de skills (`internal/skills`) : gestion des dossiers racines (ex : `/Users/thomaslamirault/.gemini/config/skills`), lecture du frontmatter `SKILL.md`, API de liste des skills disponibles.
+- [x] API CRUD `agent_profiles` + proxy de découverte des modèles Ollama locaux (`GET /api/providers/ollama/models`).
+- [x] API CRUD `deploy_targets` et mise à jour de configuration par colonne (profil IA par nom, prompt d'étape, concurrence max, timeout).
+- [x] UI Panneau de configuration : onglets **Agent Profiles**, **Columns**, **Deploy Targets** et **Vault (OpenBao)** + bandeau d'unseal au démarrage.
 
 **Critère de validation** : création d'un profil Anthropic (clé dans OpenBao) et d'un profil Ollama local avec sélection de `grill-with-docs`, assignation aux colonnes, et redémarrage Docker suivi d'un unseal depuis l'UI.
 
