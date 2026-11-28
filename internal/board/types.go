@@ -290,3 +290,17 @@ type Ticket struct {
 	CreatedAt       time.Time       `json:"created_at"`
 	UpdatedAt       time.Time       `json:"updated_at"`
 }
+
+type StageRun struct {
+	ID             string          `json:"id"`
+	TicketID       string          `json:"ticket_id"`
+	Stage          Stage           `json:"stage"`
+	AgentProfileID *string         `json:"agent_profile_id,omitempty"`
+	SessionID      string          `json:"session_id"`
+	Status         ExecutionStatus `json:"status"`
+	TokensIn       int             `json:"tokens_in"`
+	TokensOut      int             `json:"tokens_out"`
+	ErrorMessage   string          `json:"error_message,omitempty"`
+	StartedAt      time.Time       `json:"started_at"`
+	EndedAt        *time.Time      `json:"ended_at,omitempty"`
+}

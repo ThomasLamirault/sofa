@@ -11,6 +11,9 @@ import type {
   SkillLibrary,
   SofaAPI,
   Stage,
+  StageRun,
+  TerminalConnection,
+  TerminalTransport,
   Ticket,
   UpdateColumnInput,
   UpdateTicketInput,
@@ -69,6 +72,16 @@ export const httpSofaAPI: SofaAPI = {
     return requestJSON<Ticket>(`/api/tickets/${encodeURIComponent(id)}/archive`, {
       method: "POST",
     });
+  },
+
+  rerunTicket(id: string): Promise<StageRun> {
+    return requestJSON<StageRun>(`/api/tickets/${encodeURIComponent(id)}/rerun`, {
+      method: "POST",
+    });
+  },
+
+  listTicketRuns(id: string): Promise<StageRun[]> {
+    return requestJSON<StageRun[]>(`/api/tickets/${encodeURIComponent(id)}/runs`);
   },
 
   listArchive(): Promise<Ticket[]> {
@@ -196,5 +209,32 @@ export const httpSofaAPI: SofaAPI = {
       method: "PATCH",
       body: JSON.stringify(input),
     });
+  },
+};
+
+export const wsTerminalTransport: TerminalTransport = {
+  connect(ticketId: string, onData: (chunk: string) => void): TerminalConnection {
+    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${window.location.host}/ws/tickets/${encodeURIComponent(ticketId)}/terminal`);
+    ws.onmessage = (ev) => {
+      if (typeof ev.data === "string") {
+        onData(ev.data);
+      }
+    };
+    return {
+      sendInput(data: string) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "input", data }));
+        }
+      },
+      resize(rows: number, cols: number) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "resize", rows, cols }));
+        }
+      },
+      close() {
+        ws.close();
+      },
+    };
   },
 };

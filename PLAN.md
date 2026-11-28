@@ -51,11 +51,11 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 **Objectif** : exécuter un agent `pi` configuré par profil IA dans le terminal `xterm.js` sous le Kanban avec suivi d'état fiable.
 
-- [ ] Interface `AgentRunner` et driver `pi` (`internal/runner`) : génération du `PI_CODING_AGENT_DIR` isolé (support Ollama + providers natifs), passage des flags (`--provider`, `--model`, `--thinking`, `--no-skills`, `--skill`, `--session-id`, `--append-system-prompt`, `-e`).
-- [ ] Micro-extension `extensions/pi-sofa-bridge` remontant `working`, `waiting_input`, `ready` et compteurs de tokens vers le backend Go.
-- [ ] `SecretRedactor` en streaming sur les sorties PTY avant archivage/logs.
-- [ ] Endpoint WebSocket PTY (`/ws/tickets/:id/terminal`) avec support resize (`rows`/`cols`) et replay du buffer courant lors d'un changement de ticket sélectionné.
-- [ ] Tiroir Terminal `xterm.js` sous le Kanban : attachement au ticket cliqué, saisie interactive pour répondre aux questions de l'agent, badges d'état temps réel sur les cartes, session maintenue interactive post-tour.
+- [x] Interface `AgentRunner` et driver `pi` (`internal/runner`) : génération du `PI_CODING_AGENT_DIR` isolé (support Ollama + providers natifs), passage des flags (`--provider`, `--model`, `--thinking`, `--no-skills`, `--skill`, `--session-id`, `--append-system-prompt`, `-e`).
+- [x] Micro-extension `extensions/pi-sofa-bridge` remontant `working`, `waiting_input`, `ready` et compteurs de tokens vers le backend Go.
+- [x] `SecretRedactor` en streaming sur les sorties PTY avant archivage/logs.
+- [x] Endpoint WebSocket PTY (`/ws/tickets/:id/terminal`) avec support resize (`rows`/`cols`) et replay du buffer courant lors d'un changement de ticket sélectionné.
+- [x] Tiroir Terminal `xterm.js` sous le Kanban : attachement au ticket cliqué, saisie interactive pour répondre aux questions de l'agent, badges d'état temps réel sur les cartes, bouton Relancer et session maintenue interactive post-tour.
 
 **Critère de validation** : lancer un ticket dans `Design` avec `grill-with-docs`, voir l'agent poser ses questions dans le terminal sous le Kanban, y répondre en direct, et voir les badges `running` ↔ `waiting_input` ↔ `ready` basculer en temps réel sans fuite de secret.
 

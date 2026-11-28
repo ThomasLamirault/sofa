@@ -134,12 +134,38 @@ export interface UpdateColumnInput {
   timeout_seconds?: number;
 }
 
+export interface StageRun {
+  id: string;
+  ticket_id: string;
+  stage: Stage;
+  agent_profile_id?: string | null;
+  session_id: string;
+  status: ExecutionStatus;
+  tokens_in: number;
+  tokens_out: number;
+  error_message?: string;
+  started_at: string;
+  ended_at?: string | null;
+}
+
+export interface TerminalConnection {
+  sendInput(data: string): void;
+  resize(rows: number, cols: number): void;
+  close(): void;
+}
+
+export interface TerminalTransport {
+  connect(ticketId: string, onData: (chunk: string) => void): TerminalConnection;
+}
+
 export interface SofaAPI {
   getBoard(filter?: BoardFilter): Promise<Board>;
   createTicket(input: CreateTicketInput): Promise<Ticket>;
   updateTicket(id: string, input: UpdateTicketInput): Promise<Ticket>;
   moveTicket(id: string, stage: Stage): Promise<Ticket>;
   archiveTicket(id: string): Promise<Ticket>;
+  rerunTicket(id: string): Promise<StageRun>;
+  listTicketRuns(id: string): Promise<StageRun[]>;
   listArchive(): Promise<Ticket[]>;
   subscribeEvents(onEvent: (eventType: string) => void): () => void;
 

@@ -9,9 +9,10 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import { Archive, ArrowLeft, Lock, Plus, Settings, X } from "lucide-react";
-import { httpSofaAPI } from "./api";
+import { Archive, ArrowLeft, Lock, Plus, Settings, Terminal as TerminalIcon, X } from "lucide-react";
+import { httpSofaAPI, wsTerminalTransport } from "./api";
 import { SettingsPanel } from "./SettingsPanel";
+import { TerminalDrawer } from "./TerminalDrawer";
 import type {
   Board,
   BoardFilter,
@@ -20,12 +21,14 @@ import type {
   Priority,
   SofaAPI,
   Stage,
+  TerminalTransport,
   Ticket,
   VaultStatus,
 } from "./types";
 
 interface AppProps {
   api?: SofaAPI;
+  terminalTransport?: TerminalTransport;
 }
 
 const ALL_STAGES: { value: Stage; label: string }[] = [
@@ -43,7 +46,25 @@ const PRIORITY_STYLES: Record<Priority, string> = {
   low: "bg-sky-500/20 text-sky-300 border-sky-500/40",
 };
 
-function TicketCard({ ticket, onSelect }: { ticket: Ticket; onSelect: (ticket: Ticket) => void }) {
+const STATUS_STYLES: Record<ExecutionStatus, string> = {
+  idle: "bg-slate-800 text-slate-400",
+  queued: "bg-slate-700 text-slate-200",
+  running: "bg-indigo-500/20 text-indigo-300",
+  waiting_input: "bg-amber-500/20 text-amber-300",
+  ready: "bg-emerald-500/20 text-emerald-300",
+  failed: "bg-rose-500/20 text-rose-300",
+  cancelled: "bg-slate-700 text-slate-400",
+};
+
+function TicketCard({
+  ticket,
+  onSelect,
+  onOpenTerminal,
+}: {
+  ticket: Ticket;
+  onSelect: (ticket: Ticket) => void;
+  onOpenTerminal: (ticket: Ticket) => void;
+}) {
   const { attributes, listeners, setNodeRef, transform, isDragging } = useDraggable({
     id: ticket.id,
     data: { ticket },
@@ -85,6 +106,28 @@ function TicketCard({ ticket, onSelect }: { ticket: Ticket; onSelect: (ticket: T
           ))}
         </div>
       )}
+      <div className="mt-2.5 flex items-center justify-between gap-2">
+        {ticket.execution_status !== "idle" ? (
+          <span
+            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${STATUS_STYLES[ticket.execution_status]}`}
+          >
+            {ticket.execution_status}
+          </span>
+        ) : (
+          <span />
+        )}
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenTerminal(ticket);
+          }}
+          className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[11px] text-slate-300 hover:border-indigo-400 hover:text-white"
+        >
+          <TerminalIcon className="h-3 w-3" />
+          Terminal
+        </button>
+      </div>
     </article>
   );
 }
@@ -92,9 +135,11 @@ function TicketCard({ ticket, onSelect }: { ticket: Ticket; onSelect: (ticket: T
 function BoardColumn({
   column,
   onSelectTicket,
+  onOpenTerminal,
 }: {
   column: Column;
   onSelectTicket: (ticket: Ticket) => void;
+  onOpenTerminal: (ticket: Ticket) => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.stage });
 
@@ -124,18 +169,27 @@ function BoardColumn({
       </header>
       <div className="flex flex-1 flex-col gap-2.5">
         {column.tickets.map((ticket) => (
-          <TicketCard key={ticket.id} ticket={ticket} onSelect={onSelectTicket} />
+          <TicketCard
+            key={ticket.id}
+            ticket={ticket}
+            onSelect={onSelectTicket}
+            onOpenTerminal={onOpenTerminal}
+          />
         ))}
       </div>
     </section>
   );
 }
 
-export default function App({ api = httpSofaAPI }: AppProps) {
+export default function App({
+  api = httpSofaAPI,
+  terminalTransport = wsTerminalTransport,
+}: AppProps) {
   const [board, setBoard] = useState<Board | null>(null);
   const [view, setView] = useState<"board" | "archive" | "settings">("board");
   const [archivedTickets, setArchivedTickets] = useState<Ticket[]>([]);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
+  const [terminalTicketId, setTerminalTicketId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -251,6 +305,20 @@ export default function App({ api = httpSofaAPI }: AppProps) {
     setEditPriority(ticket.priority);
     setEditRepository(ticket.repository);
     setEditTagsText(ticket.tags.join(", "));
+  };
+
+  const terminalTicket = useMemo(() => {
+    if (!terminalTicketId || !board) return null;
+    for (const col of board.columns) {
+      const found = col.tickets.find((t) => t.id === terminalTicketId);
+      if (found) return found;
+    }
+    return null;
+  }, [board, terminalTicketId]);
+
+  const handleRerunTicket = async (ticket: Ticket) => {
+    await api.rerunTicket(ticket.id);
+    await refreshBoard();
   };
 
   const handleDragEnd = async (event: DragEndEvent) => {
@@ -525,6 +593,7 @@ export default function App({ api = httpSofaAPI }: AppProps) {
                   key={column.id}
                   column={column}
                   onSelectTicket={openTicketDetail}
+                  onOpenTerminal={(t) => setTerminalTicketId(t.id)}
                 />
               ))}
             </div>
@@ -533,6 +602,15 @@ export default function App({ api = httpSofaAPI }: AppProps) {
           <p className="text-sm text-slate-400">Loading board...</p>
         )}
       </main>
+
+      {view === "board" && terminalTicket && (
+        <TerminalDrawer
+          ticket={terminalTicket}
+          transport={terminalTransport}
+          onRerun={handleRerunTicket}
+          onClose={() => setTerminalTicketId(null)}
+        />
+      )}
 
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">

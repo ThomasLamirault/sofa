@@ -15,6 +15,8 @@ import type {
   SkillLibrary,
   SofaAPI,
   Stage,
+  StageRun,
+  TerminalTransport,
   Ticket,
   UpdateColumnInput,
   UpdateTicketInput,
@@ -126,6 +128,24 @@ function makeInMemoryAPI(
       if (!found) throw new Error("not found");
       found.archived_at = new Date().toISOString();
       return { ...found };
+    },
+    async rerunTicket(id: string): Promise<StageRun> {
+      const found = tickets.find((t) => t.id === id);
+      if (!found) throw new Error("not found");
+      found.execution_status = "running";
+      return {
+        id: `run-${Date.now()}`,
+        ticket_id: id,
+        stage: found.stage,
+        session_id: "sess-1",
+        status: "running",
+        tokens_in: 0,
+        tokens_out: 0,
+        started_at: new Date().toISOString(),
+      };
+    },
+    async listTicketRuns(): Promise<StageRun[]> {
+      return [];
     },
     async listArchive(): Promise<Ticket[]> {
       return tickets.filter((t) => Boolean(t.archived_at)).map((t) => ({ ...t }));
@@ -426,5 +446,64 @@ describe("SoFa Kanban Board", () => {
     await user.click(screen.getByRole("button", { name: /back to board/i }));
     const designCol = await screen.findByRole("region", { name: "Design" });
     expect(await within(designCol).findByText("Claude-Architect")).toBeInTheDocument();
+  });
+
+  it("attaches interactive terminal drawer to selected ticket, streams output, sends input, and triggers rerun", async () => {
+    const user = userEvent.setup();
+    const now = "2026-11-28T10:00:00Z";
+    const { api } = makeInMemoryAPI([
+      {
+        id: "t-term",
+        board_id: "board-1",
+        column_id: "col-design",
+        stage: "design",
+        title: "Design auth flow",
+        description: "OAuth2 PKCE",
+        priority: "high",
+        tags: ["auth"],
+        repository: "github.com/ThomasLamirault/sofa",
+        execution_status: "waiting_input",
+        column_entered_at: now,
+        archived_at: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+
+    const sentInputs: string[] = [];
+    const transport: TerminalTransport = {
+      connect(_ticketId, onData) {
+        queueMicrotask(() => onData("Agent asks: Which DB should we use?\n"));
+        return {
+          sendInput(data) {
+            sentInputs.push(data);
+            onData(`You answered: ${data}`);
+          },
+          resize() {},
+          close() {},
+        };
+      },
+    };
+
+    render(<App api={api} terminalTransport={transport} />);
+
+    // Execution status badge is shown on the card
+    const designCol = await screen.findByRole("region", { name: "Design" });
+    expect(await within(designCol).findByText(/waiting_input/i)).toBeInTheDocument();
+
+    // Open interactive terminal for the ticket
+    await user.click(within(designCol).getByRole("button", { name: /^terminal$/i }));
+    const termDrawer = await screen.findByRole("region", { name: /interactive terminal/i });
+    expect(await within(termDrawer).findByText(/which db should we use/i)).toBeInTheDocument();
+
+    // Send interactive human answer
+    await user.type(within(termDrawer).getByLabelText(/terminal input/i), "PostgreSQL");
+    await user.click(within(termDrawer).getByRole("button", { name: /send/i }));
+    expect(sentInputs).toContain("PostgreSQL\n");
+    expect(await within(termDrawer).findByText(/you answered: postgresql/i)).toBeInTheDocument();
+
+    // Trigger Rerun
+    await user.click(within(termDrawer).getByRole("button", { name: /rerun/i }));
+    expect(await within(designCol).findByText(/running/i)).toBeInTheDocument();
   });
 });

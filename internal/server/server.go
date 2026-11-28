@@ -7,8 +7,10 @@ import (
 	"net/http"
 	"path"
 	"strings"
+	"sync"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"github.com/ThomasLamirault/SoFa/internal/vault"
 )
@@ -16,23 +18,34 @@ import (
 type Config struct {
 	Store    *storage.Store
 	Vault    *vault.Client
+	Runner   runner.AgentRunner
+	DataDir  string
 	StaticFS fs.FS
 }
 
 type Server struct {
-	mux    *http.ServeMux
-	store  *storage.Store
-	vault  *vault.Client
-	events *eventBroker
+	mux       *http.ServeMux
+	store     *storage.Store
+	vault     *vault.Client
+	runner    runner.AgentRunner
+	dataDir   string
+	events    *eventBroker
+	terminals *terminalManager
+
+	bridgeMu      sync.RWMutex
+	bridgeBaseURL string
 }
 
 func New(cfg Config) *Server {
 	mux := http.NewServeMux()
 	s := &Server{
-		mux:    mux,
-		store:  cfg.Store,
-		vault:  cfg.Vault,
-		events: newEventBroker(),
+		mux:       mux,
+		store:     cfg.Store,
+		vault:     cfg.Vault,
+		runner:    cfg.Runner,
+		dataDir:   cfg.DataDir,
+		events:    newEventBroker(),
+		terminals: newTerminalManager(),
 	}
 	mux.HandleFunc("GET /health", s.handleHealth)
 	mux.HandleFunc("GET /api/board", s.handleGetBoard)
@@ -45,6 +58,7 @@ func New(cfg Config) *Server {
 	s.registerVaultRoutes()
 	s.registerSkillRoutes()
 	s.registerConfigRoutes()
+	s.registerTerminalRoutes()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
 	})

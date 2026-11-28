@@ -45,7 +45,7 @@ func (s *Store) Close() {
 }
 
 func (s *Store) ResetForTest(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE tickets, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE stage_runs, tickets, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
 		return fmt.Errorf("truncate tables: %w", err)
 	}
 	return s.ensureDefaultBoard(ctx)
