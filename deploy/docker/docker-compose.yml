@@ -1,0 +1,73 @@
+name: sofa
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${SOFA_PG_USER:-sofa}
+      POSTGRES_PASSWORD: ${SOFA_PG_PASSWORD:-sofa}
+      POSTGRES_DB: ${SOFA_PG_DB:-sofa}
+    ports:
+      - "${SOFA_PG_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init-sofa-db.sql:/docker-entrypoint-initdb.d/01-init-sofa-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SOFA_PG_USER:-sofa} -d ${SOFA_PG_DB:-sofa}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  temporal:
+    image: temporalio/auto-setup:1.25
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      - DB=postgres12
+      - DB_PORT=5432
+      - POSTGRES_USER=${SOFA_PG_USER:-sofa}
+      - POSTGRES_PWD=${SOFA_PG_PASSWORD:-sofa}
+      - POSTGRES_SEEDS=postgres
+      - BIND_ON_IP=0.0.0.0
+      - TEMPORAL_BROADCAST_ADDRESS=127.0.0.1
+    ports:
+      - "${SOFA_TEMPORAL_PORT:-7233}:7233"
+    healthcheck:
+      test: ["CMD-SHELL", "temporal operator cluster health --address 127.0.0.1:7233 | grep -q SERVING"]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+
+  temporal-ui:
+    image: temporalio/ui:2.34.0
+    restart: unless-stopped
+    depends_on:
+      temporal:
+        condition: service_healthy
+    environment:
+      - TEMPORAL_ADDRESS=temporal:7233
+      - TEMPORAL_CORS_ORIGINS=http://localhost:5173,http://localhost:8080
+    ports:
+      - "${SOFA_TEMPORAL_UI_PORT:-8233}:8080"
+
+  openbao:
+    image: quay.io/openbao/openbao:2.1.0
+    restart: unless-stopped
+    command: ["server"]
+    ports:
+      - "${SOFA_OPENBAO_PORT:-8200}:8200"
+    volumes:
+      - openbao_data:/openbao/file
+      - ./openbao/config.hcl:/openbao/config/config.hcl:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://127.0.0.1:8200/v1/sys/health?standbyok=true&sealedcode=200&uninitcode=200' >/dev/null"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
+  openbao_data:

@@ -1,0 +1,1 @@
+CREATE DATABASE sofa_test;

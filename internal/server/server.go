@@ -1,0 +1,206 @@
+package server
+
+import (
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"path"
+	"strings"
+
+	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/storage"
+)
+
+type Config struct {
+	Store    *storage.Store
+	StaticFS fs.FS
+}
+
+type Server struct {
+	mux    *http.ServeMux
+	store  *storage.Store
+	events *eventBroker
+}
+
+func New(cfg Config) *Server {
+	mux := http.NewServeMux()
+	s := &Server{
+		mux:    mux,
+		store:  cfg.Store,
+		events: newEventBroker(),
+	}
+	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /api/board", s.handleGetBoard)
+	mux.HandleFunc("POST /api/tickets", s.handleCreateTicket)
+	mux.HandleFunc("PATCH /api/tickets/{id}", s.handleUpdateTicket)
+	mux.HandleFunc("POST /api/tickets/{id}/move", s.handleMoveTicket)
+	mux.HandleFunc("POST /api/tickets/{id}/archive", s.handleArchiveTicket)
+	mux.HandleFunc("GET /api/archive", s.handleListArchive)
+	mux.HandleFunc("GET /api/events", s.handleEvents)
+	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+	})
+	if cfg.StaticFS != nil {
+		mux.Handle("/", spaHandler(cfg.StaticFS))
+	}
+	return s
+}
+
+func spaHandler(staticFS fs.FS) http.Handler {
+	fileServer := http.FileServer(http.FS(staticFS))
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		clean := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		if clean != "" {
+			if f, err := staticFS.Open(clean); err == nil {
+				_ = f.Close()
+				fileServer.ServeHTTP(w, r)
+				return
+			}
+		}
+		indexBytes, err := fs.ReadFile(staticFS, "index.html")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(indexBytes)
+	})
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) handleGetBoard(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	q := r.URL.Query()
+	filter := board.BoardFilter{
+		Repository: q.Get("repository"),
+		Tag:        q.Get("tag"),
+		Priority:   board.Priority(q.Get("priority")),
+		Status:     board.ExecutionStatus(q.Get("status")),
+	}
+	b, err := s.store.GetDefaultBoard(r.Context(), filter)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, b)
+}
+
+func (s *Server) handleCreateTicket(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	var in board.CreateTicketInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	t, err := s.store.CreateTicket(r.Context(), in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.events.publish("ticket.created", t)
+	writeJSON(w, http.StatusCreated, t)
+}
+
+func (s *Server) handleUpdateTicket(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	id := r.PathValue("id")
+	var in board.UpdateTicketInput
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	t, err := s.store.UpdateTicket(r.Context(), id, in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.events.publish("ticket.updated", t)
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleMoveTicket(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	id := r.PathValue("id")
+	var body struct {
+		Stage board.Stage `json:"stage"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	t, err := s.store.MoveTicket(r.Context(), id, body.Stage)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.events.publish("ticket.moved", t)
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleArchiveTicket(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	id := r.PathValue("id")
+	t, err := s.store.ArchiveTicket(r.Context(), id)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	s.events.publish("ticket.archived", t)
+	writeJSON(w, http.StatusOK, t)
+}
+
+func (s *Server) handleListArchive(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	tickets, err := s.store.ListArchivedTickets(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, tickets)
+}
+
+func writeStoreError(w http.ResponseWriter, err error) {
+	switch {
+	case errors.Is(err, board.ErrInvalidInput):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+	case errors.Is(err, board.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]string{"error": err.Error()})
+	case errors.Is(err, board.ErrArchived):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": err.Error()})
+	default:
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": err.Error()})
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}

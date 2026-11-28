@@ -10,9 +10,9 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 - [x] Initialisation du dépôt Git local et rédaction de `ARCHITECTURE.md` et `PLAN.md`.
 - [x] Session `domain-modeling` : création de `GLOSSARY.md` (langage ubiquitaire) et des ADRs fondateurs dans `docs/adr/`.
-- [ ] Création et push sur le dépôt GitHub public `SoFa`.
-- [ ] `deploy/docker/docker-compose.yml` : PostgreSQL 16 (bases `temporal`, `temporal_visibility`, `sofa`), Temporal Server + Web UI, OpenBao persistant (config HCL + volume).
-- [ ] Scaffold du module Go (`go.mod`, `cmd/sofa`), du frontend (`web/` Vite + React + TS + Tailwind), de l'intégration `go:embed` et du `Makefile` (`make infra-up`, `make dev`, `make build`, `make test`).
+- [ ] Création et push sur le dépôt GitHub public `SoFa` (en attente de `gh auth login`).
+- [x] `deploy/docker/docker-compose.yml` : PostgreSQL 16 (bases `temporal`, `temporal_visibility`, `sofa`, `sofa_test`), Temporal Server + Web UI, OpenBao persistant (config HCL + volume).
+- [x] Scaffold du module Go (`go.mod`, `cmd/sofa`), du frontend (`web/` Vite + React + TS + Tailwind), de l'intégration `go:embed` et du `Makefile` (`make infra-up`, `make dev`, `make build`, `make test`).
 
 **Critère de validation** : `make infra-up` démarre PG + Temporal + OpenBao sains ; `make dev` sert l'API Go `/health` et la coquille React.
 
@@ -22,11 +22,11 @@ Chaque jalon produit une tranche verticale testable et utilisable de bout en bou
 
 **Objectif** : disposer d'un vrai Kanban type Trello persistant avec gestion complète des tickets et filtres.
 
-- [ ] Migrations SQL initiales (`boards`, `columns`, `tickets`, `stage_runs`, `ticket_artifacts`, `ai_profiles`, `skill_roots`, `deploy_targets`) + seed du board par défaut avec les 6 colonnes fixes.
-- [ ] API REST complète pour boards, colonnes et tickets (CRUD, déplacement manuel entre colonnes y compris réouverture depuis `Done`, archivage, consultation du panneau Archives/Historique, tags libres, priorité `high`/`medium`/`low`, repo Git, filtres).
-- [ ] UI Kanban React + `@dnd-kit` : drag-and-drop fluide entre les 6 colonnes, création/édition de ticket en `Draft`, archivage + panneau **Archives / Historique**, barre de filtres rapides (repo, tags avec autocomplétion, priorité, statut), vue détail d'un ticket.
-- [ ] Flux SSE temps réel (`GET /api/events`) pour synchroniser l'état des cartes.
-- [ ] Tests d'intégration Go sur la couche `board` + `storage` (PostgreSQL).
+- [x] Migrations SQL initiales (`boards`, `columns`, `tickets`) + seed du board par défaut avec les 6 colonnes fixes.
+- [x] API REST complète pour boards, colonnes et tickets (CRUD, déplacement manuel entre colonnes y compris réouverture depuis `Done`, archivage irréversible, consultation du panneau Archives/Historique, tags libres, priorité `high`/`medium`/`low`, repo Git, filtres).
+- [x] UI Kanban React + `@dnd-kit` : drag-and-drop fluide entre les 6 colonnes, création/édition de ticket en `Draft`, archivage + panneau **Archives / Historique** en lecture seule, barre de filtres rapides (repo, tags avec autocomplétion, priorité, statut), vue détail d'un ticket.
+- [x] Flux SSE temps réel (`GET /api/events`) pour synchroniser l'état des cartes.
+- [x] Tests d'intégration Go sur la couche `server` + `storage` (PostgreSQL réel) et tests UI React (Vitest + RTL).
 
 **Critère de validation** : on peut créer des tickets, les filtrer, les déplacer librement sur les 6 colonnes et retrouver l'état après rechargement/redémarrage.
 
