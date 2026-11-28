@@ -19,6 +19,8 @@ func (s *Server) registerConfigRoutes() {
 	s.mux.HandleFunc("DELETE /api/deploy-targets/{id}", s.handleDeleteDeployTarget)
 
 	s.mux.HandleFunc("PATCH /api/columns/{id}", s.handleUpdateColumn)
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PATCH /api/settings", s.handleUpdateSettings)
 }
 
 func (s *Server) handleListAgentProfiles(w http.ResponseWriter, r *http.Request) {
@@ -160,4 +162,35 @@ func (s *Server) handleUpdateColumn(w http.ResponseWriter, r *http.Request) {
 	}
 	s.events.publish("column.updated", col)
 	writeJSON(w, http.StatusOK, col)
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	settings, err := s.store.GetSettings(r.Context())
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	var in board.AppSettings
+	if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	settings, err := s.store.UpdateSettings(r.Context(), in)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, settings)
 }

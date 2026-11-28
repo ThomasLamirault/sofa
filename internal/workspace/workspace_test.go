@@ -108,3 +108,63 @@ func TestWorkspaceIsolationReuseCleanRepoAndArchiveCleanup(t *testing.T) {
 		t.Fatalf("expected artifact design.md to survive workspace cleanup, err=%v data=%q", err, string(data))
 	}
 }
+
+func TestWorkspaceExpandsTildeForLocalRepoAndClonesRemoteIntoRepositoriesRoot(t *testing.T) {
+	// 1. Test tilde expansion using fake HOME containing a local git repo
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+
+	localRepo := filepath.Join(fakeHome, "Workspaces", "my-app")
+	if err := os.MkdirAll(localRepo, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, localRepo, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(localRepo, "main.go"), []byte("package main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, localRepo, "add", "main.go")
+	runGit(t, localRepo, "commit", "-m", "init")
+	runGit(t, localRepo, "remote", "add", "origin", "https://github.com/ThomasLamirault/my-app.git")
+
+	reposRoot := filepath.Join(fakeHome, "ClonedRepos")
+	mgr := workspace.NewManager(t.TempDir())
+	ctx := context.Background()
+
+	wsLocal, err := mgr.PrepareWithRoot(ctx, "t-tilde", "Local tilde", "~/Workspaces/my-app", reposRoot, nil)
+	if err != nil {
+		t.Fatalf("PrepareWithRoot with ~/ path failed: %v", err)
+	}
+	if got := runGit(t, wsLocal.RepoDir, "remote", "get-url", "origin"); got != "https://github.com/ThomasLamirault/my-app.git" {
+		t.Fatalf("expected local worktree to preserve GitHub origin remote, got %q", got)
+	}
+	if err := mgr.CleanupWorkspace("t-tilde"); err != nil {
+		t.Fatalf("CleanupWorkspace local worktree: %v", err)
+	}
+
+	// 2. Test remote URL (file://...) -> cloned into repositoriesRoot/<name>, then isolated worktree per ticket
+	remoteBare := filepath.Join(t.TempDir(), "remote-demo.git")
+	if err := os.MkdirAll(remoteBare, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, remoteBare, "init", "--bare", "-b", "main")
+	seed := t.TempDir()
+	runGit(t, seed, "clone", remoteBare, ".")
+	_ = os.WriteFile(filepath.Join(seed, "README.md"), []byte("# Remote\n"), 0o644)
+	runGit(t, seed, "add", "README.md")
+	runGit(t, seed, "commit", "-m", "seed")
+	runGit(t, seed, "push", "-u", "origin", "main")
+
+	remoteURL := "file://" + remoteBare
+	wsRemote, err := mgr.PrepareWithRoot(ctx, "t-remote", "Clone remote", remoteURL, "~/ClonedRepos", nil)
+	if err != nil {
+		t.Fatalf("PrepareWithRoot with remote URL failed: %v", err)
+	}
+
+	expectedBaseClone := filepath.Join(reposRoot, "remote-demo")
+	if _, err := os.Stat(filepath.Join(expectedBaseClone, ".git")); err != nil {
+		t.Fatalf("expected remote repository to be cloned into %s: %v", expectedBaseClone, err)
+	}
+	if got := runGit(t, wsRemote.RepoDir, "rev-parse", "--abbrev-ref", "HEAD"); got != wsRemote.Branch {
+		t.Fatalf("expected remote worktree on branch %q, got %q", wsRemote.Branch, got)
+	}
+}

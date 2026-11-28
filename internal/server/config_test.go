@@ -383,4 +383,16 @@ func TestAgentProfilesDeployTargetsAndColumnAssignment(t *testing.T) {
 	if c, _ := doJSON(http.MethodDelete, "/api/agent-profiles/"+profile.ID, nil); c != http.StatusNoContent {
 		t.Fatalf("DELETE agent profile expected 204, got %d", c)
 	}
+
+	// 5. Update and read global app settings (repositories_root)
+	code, raw = doJSON(http.MethodPatch, "/api/settings", map[string]string{
+		"repositories_root": "~/Workspaces/WorkspaceDev",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH /api/settings expected 200, got %d: %s", code, raw)
+	}
+	code, raw = doJSON(http.MethodGet, "/api/settings", nil)
+	if code != http.StatusOK || !bytes.Contains(raw, []byte(`"repositories_root":"~/Workspaces/WorkspaceDev"`)) {
+		t.Fatalf("GET /api/settings expected repositories_root persisted, got %d: %s", code, raw)
+	}
 }

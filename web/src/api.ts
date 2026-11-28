@@ -1,6 +1,7 @@
 import type {
   AgentProfile,
   AgentProfileInput,
+  AppSettings,
   Artifact,
   Board,
   BoardFilter,
@@ -217,6 +218,17 @@ export const httpSofaAPI: SofaAPI = {
 
   updateColumn(id: string, input: UpdateColumnInput): Promise<Column> {
     return requestJSON<Column>(`/api/columns/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  getSettings(): Promise<AppSettings> {
+    return requestJSON<AppSettings>("/api/settings");
+  },
+
+  updateSettings(input: AppSettings): Promise<AppSettings> {
+    return requestJSON<AppSettings>("/api/settings", {
       method: "PATCH",
       body: JSON.stringify(input),
     });

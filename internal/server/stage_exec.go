@@ -219,7 +219,12 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		}
 	}
 
-	ws, err := s.workspaces.Prepare(ctx, t.ID, t.Title, t.Repository, gitops.GitHubAuthEnv(githubToken))
+	reposRoot := os.Getenv("SOFA_REPOSITORIES_ROOT")
+	if appSettings, err := s.store.GetSettings(ctx); err == nil && strings.TrimSpace(appSettings.RepositoriesRoot) != "" {
+		reposRoot = appSettings.RepositoriesRoot
+	}
+
+	ws, err := s.workspaces.PrepareWithRoot(ctx, t.ID, t.Title, t.Repository, reposRoot, gitops.GitHubAuthEnv(githubToken))
 	if err != nil {
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
 		return board.StageRun{}, nil, err

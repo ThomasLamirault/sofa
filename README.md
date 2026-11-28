@@ -143,6 +143,7 @@ security add-generic-password -U -a "$USER" -s sofa-openbao-token -w "<ROOT_TOKE
 | `SOFA_OPENBAO_ADDR` | `http://127.0.0.1:8200` | OpenBao Vault HTTP address |
 | `SOFA_OPENBAO_TOKEN` | *(empty)* | Optional OpenBao token to pre-authenticate at startup |
 | `SOFA_DATA_DIR` | `~/.sofa` | Base directory for isolated ticket Git Workspaces, sessions, logs, and Artifacts |
+| `SOFA_REPOSITORIES_ROOT` | `~/.sofa/repositories` | Default local root directory where remote Git repositories are cloned (also configurable in UI Settings) |
 | `SOFA_PI_BIN` | `pi` | Path to the `pi` coding agent executable |
 | `SOFA_PI_BRIDGE_PATH` | `extensions/pi-sofa-bridge/index.ts` | Path to the SoFa lifecycle bridge extension for `pi` |
 

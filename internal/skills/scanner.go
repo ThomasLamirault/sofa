@@ -22,7 +22,8 @@ type Skill struct {
 }
 
 func ScanLibrary(lib Library) ([]Skill, error) {
-	entries, err := os.ReadDir(lib.Path)
+	libPath := expandHome(lib.Path)
+	entries, err := os.ReadDir(libPath)
 	if err != nil {
 		return nil, err
 	}
@@ -32,7 +33,7 @@ func ScanLibrary(lib Library) ([]Skill, error) {
 		if !entry.IsDir() {
 			continue
 		}
-		dir := filepath.Join(lib.Path, entry.Name())
+		dir := filepath.Join(libPath, entry.Name())
 		skillFile := filepath.Join(dir, "SKILL.md")
 		info, err := os.Stat(skillFile)
 		if err != nil || info.IsDir() {
@@ -85,4 +86,14 @@ func parseFrontmatter(path string) (name, description string) {
 		}
 	}
 	return name, description
+}
+
+func expandHome(p string) string {
+	p = strings.TrimSpace(p)
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
 }

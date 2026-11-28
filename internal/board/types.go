@@ -300,6 +300,10 @@ type UpdateDeployTargetInput struct {
 	DefaultRepository   *string           `json:"default_repository"`
 }
 
+type AppSettings struct {
+	RepositoriesRoot string `json:"repositories_root"`
+}
+
 func SanitizeEnvName(name string) string {
 	var b strings.Builder
 	for _, r := range strings.ToUpper(name) {

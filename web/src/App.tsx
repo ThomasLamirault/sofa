@@ -803,7 +803,7 @@ export default function App({
                   id="ticket-repo"
                   value={repository}
                   onChange={(e) => setRepository(e.target.value)}
-                  placeholder="https://github.com/owner/repository"
+                  placeholder="~/Workspaces/my-repo or https://github.com/owner/repo"
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                 />
               </div>

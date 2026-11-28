@@ -250,6 +250,13 @@ function makeInMemoryAPI(
       const prof = profiles.find((p) => p.id === col.agent_profile_id);
       return { ...col, agent_profile_name: prof?.name ?? "", tickets: [] };
     },
+
+    async getSettings() {
+      return { repositories_root: "" };
+    },
+    async updateSettings(input) {
+      return { repositories_root: input.repositories_root };
+    },
   };
 
   return {

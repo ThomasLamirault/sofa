@@ -184,6 +184,10 @@ export interface TerminalTransport {
   connect(ticketId: string, onData: (chunk: string) => void): TerminalConnection;
 }
 
+export interface AppSettings {
+  repositories_root: string;
+}
+
 export interface SofaAPI {
   getBoard(filter?: BoardFilter): Promise<Board>;
   createTicket(input: CreateTicketInput): Promise<Ticket>;
@@ -219,4 +223,7 @@ export interface SofaAPI {
   deleteDeployTarget(id: string): Promise<void>;
 
   updateColumn(id: string, input: UpdateColumnInput): Promise<Column>;
+
+  getSettings(): Promise<AppSettings>;
+  updateSettings(input: AppSettings): Promise<AppSettings>;
 }

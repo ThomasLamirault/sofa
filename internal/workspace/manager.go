@@ -27,15 +27,77 @@ func NewManager(dataDir string) *Manager {
 		home, _ := os.UserHomeDir()
 		dataDir = filepath.Join(home, ".sofa")
 	}
-	return &Manager{dataDir: dataDir}
+	return &Manager{dataDir: ExpandHome(dataDir)}
 }
 
 func (m *Manager) DataDir() string {
 	return m.dataDir
 }
 
+func ExpandHome(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if p == "~" {
+		if home, err := os.UserHomeDir(); err == nil {
+			return home
+		}
+		return p
+	}
+	if strings.HasPrefix(p, "~/") {
+		if home, err := os.UserHomeDir(); err == nil {
+			return filepath.Join(home, p[2:])
+		}
+	}
+	return p
+}
+
+func IsRemoteURL(src string) bool {
+	s := strings.TrimSpace(src)
+	if strings.HasPrefix(s, "http://") ||
+		strings.HasPrefix(s, "https://") ||
+		strings.HasPrefix(s, "ssh://") ||
+		strings.HasPrefix(s, "git://") ||
+		strings.HasPrefix(s, "file://") ||
+		strings.HasPrefix(s, "git@") {
+		return true
+	}
+	if strings.HasPrefix(s, "github.com/") || strings.HasPrefix(s, "gitlab.com/") {
+		return true
+	}
+	return false
+}
+
+func normalizeRemoteURL(src string) string {
+	s := strings.TrimSpace(src)
+	if strings.HasPrefix(s, "github.com/") || strings.HasPrefix(s, "gitlab.com/") {
+		return "https://" + s
+	}
+	return s
+}
+
+func repoDirNameFromURL(raw string) string {
+	s := strings.TrimRight(strings.TrimSpace(raw), "/")
+	s = strings.TrimSuffix(s, ".git")
+	if idx := strings.LastIndexAny(s, "/:"); idx >= 0 && idx+1 < len(s) {
+		s = s[idx+1:]
+	}
+	slug := nonAlnum.ReplaceAllString(strings.ToLower(s), "-")
+	slug = strings.Trim(slug, "-")
+	if slug == "" {
+		return "repository"
+	}
+	return slug
+}
+
 func (m *Manager) Prepare(ctx context.Context, ticketID, title, repoSource string, extraEnv []string) (Workspace, error) {
-	repoDir := filepath.Join(m.dataDir, "tickets", ticketID, "repo")
+	return m.PrepareWithRoot(ctx, ticketID, title, repoSource, "", extraEnv)
+}
+
+func (m *Manager) PrepareWithRoot(ctx context.Context, ticketID, title, repoSource, repositoriesRoot string, extraEnv []string) (Workspace, error) {
+	ticketDir := filepath.Join(m.dataDir, "tickets", ticketID)
+	repoDir := filepath.Join(ticketDir, "repo")
 	branch := BranchName(ticketID, title)
 
 	repoSource = strings.TrimSpace(repoSource)
@@ -51,18 +113,55 @@ func (m *Manager) Prepare(ctx context.Context, ticketID, title, repoSource strin
 		return Workspace{TicketID: ticketID, RepoDir: repoDir, Branch: branch}, nil
 	}
 
-	if err := os.MkdirAll(filepath.Dir(repoDir), 0o755); err != nil {
+	var baseRepoDir string
+	if IsRemoteURL(repoSource) {
+		remoteURL := normalizeRemoteURL(repoSource)
+		root := ExpandHome(repositoriesRoot)
+		if root == "" {
+			root = filepath.Join(m.dataDir, "repositories")
+		}
+		if err := os.MkdirAll(root, 0o755); err != nil {
+			return Workspace{}, fmt.Errorf("create repositories root %q: %w", root, err)
+		}
+		baseRepoDir = filepath.Join(root, repoDirNameFromURL(remoteURL))
+		if _, err := os.Stat(filepath.Join(baseRepoDir, ".git")); err != nil {
+			if err := runGitCmd(ctx, root, extraEnv, "clone", remoteURL, baseRepoDir); err != nil {
+				return Workspace{}, fmt.Errorf("clone remote repository %q into %q: %w", remoteURL, baseRepoDir, err)
+			}
+		} else {
+			_ = runGitCmd(ctx, baseRepoDir, extraEnv, "fetch", "--all", "--prune")
+		}
+	} else {
+		baseRepoDir = ExpandHome(repoSource)
+		abs, err := filepath.Abs(baseRepoDir)
+		if err == nil {
+			baseRepoDir = abs
+		}
+		if _, err := os.Stat(baseRepoDir); err != nil {
+			return Workspace{}, fmt.Errorf("local repository %q does not exist: %w", baseRepoDir, err)
+		}
+	}
+
+	if err := os.MkdirAll(ticketDir, 0o755); err != nil {
 		return Workspace{}, fmt.Errorf("create ticket dir: %w", err)
 	}
 
-	if err := runGitCmd(ctx, filepath.Dir(repoDir), extraEnv, "clone", repoSource, repoDir); err != nil {
-		return Workspace{}, fmt.Errorf("clone repository %q: %w", repoSource, err)
+	// Prefer git worktree add so local repo's remotes (origin -> GitHub) are preserved
+	// and disk/clone overhead is near-zero; fallback to git clone if worktree fails (e.g. unborn HEAD).
+	worktreeErr := runGitCmd(ctx, baseRepoDir, extraEnv, "worktree", "add", "-b", branch, repoDir)
+	if worktreeErr != nil {
+		worktreeErr = runGitCmd(ctx, baseRepoDir, extraEnv, "worktree", "add", repoDir, branch)
 	}
-
-	// Create dedicated ticket branch (or checkout if it already exists on remote).
-	if err := runGitCmd(ctx, repoDir, extraEnv, "checkout", "-b", branch); err != nil {
-		if err2 := runGitCmd(ctx, repoDir, extraEnv, "checkout", branch); err2 != nil {
-			return Workspace{}, fmt.Errorf("checkout branch %q: %w", branch, err)
+	if worktreeErr == nil {
+		_ = os.WriteFile(filepath.Join(ticketDir, "base-repo.txt"), []byte(baseRepoDir), 0o644)
+	} else {
+		if err := runGitCmd(ctx, ticketDir, extraEnv, "clone", baseRepoDir, repoDir); err != nil {
+			return Workspace{}, fmt.Errorf("prepare workspace from %q: %w (worktree error: %v)", baseRepoDir, err, worktreeErr)
+		}
+		if err := runGitCmd(ctx, repoDir, extraEnv, "checkout", "-b", branch); err != nil {
+			if err2 := runGitCmd(ctx, repoDir, extraEnv, "checkout", branch); err2 != nil {
+				return Workspace{}, fmt.Errorf("checkout branch %q: %w", branch, err)
+			}
 		}
 	}
 
@@ -86,7 +185,18 @@ func (m *Manager) SessionsDir(ticketID string) string {
 }
 
 func (m *Manager) CleanupWorkspace(ticketID string) error {
-	repoDir := filepath.Join(m.dataDir, "tickets", ticketID, "repo")
+	ticketDir := filepath.Join(m.dataDir, "tickets", ticketID)
+	repoDir := filepath.Join(ticketDir, "repo")
+	baseFile := filepath.Join(ticketDir, "base-repo.txt")
+
+	if raw, err := os.ReadFile(baseFile); err == nil {
+		baseRepoDir := strings.TrimSpace(string(raw))
+		if baseRepoDir != "" {
+			_ = runGitCmd(context.Background(), baseRepoDir, nil, "worktree", "remove", "--force", repoDir)
+			_ = runGitCmd(context.Background(), baseRepoDir, nil, "worktree", "prune")
+		}
+		_ = os.Remove(baseFile)
+	}
 	if err := os.RemoveAll(repoDir); err != nil {
 		return fmt.Errorf("remove workspace %s: %w", repoDir, err)
 	}
