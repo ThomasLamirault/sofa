@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Lock, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { KeyRound, Lock, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type {
   AgentProfile,
   Board,
@@ -50,6 +50,7 @@ export function SettingsPanel({
   const [libPath, setLibPath] = useState("");
 
   // Agent Profile form
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [profName, setProfName] = useState("");
   const [provider, setProvider] = useState("");
   const [model, setModel] = useState("");
@@ -163,35 +164,60 @@ export function SettingsPanel({
     }
   };
 
-  const handleCreateProfile = async (e: React.FormEvent) => {
+  const resetProfileForm = () => {
+    setEditingProfileId(null);
+    setProfName("");
+    setProvider("");
+    setModel("");
+    setBaseUrl("");
+    setApiKeySecret("");
+    setThinkingLevel("");
+    setTokenBudget(0);
+    setSystemPrompt("");
+    setSelectedSkills([]);
+    setAllowedSecrets([]);
+  };
+
+  const startEditProfile = (p: AgentProfile) => {
+    setEditingProfileId(p.id);
+    setProfName(p.name);
+    setProvider(p.provider);
+    setModel(p.model);
+    setBaseUrl(p.base_url ?? "");
+    setApiKeySecret(p.api_key_secret_name ?? "");
+    setThinkingLevel(p.thinking_level ?? "");
+    setTokenBudget(p.token_budget ?? 0);
+    setSystemPrompt(p.system_prompt ?? "");
+    setSelectedSkills([...p.selected_skills]);
+    setAllowedSecrets([...p.allowed_secrets]);
+  };
+
+  const handleSaveProfile = async (e: React.FormEvent) => {
     e.preventDefault();
+    const payload = {
+      name: profName,
+      runner_type: "pi",
+      provider,
+      model,
+      base_url: baseUrl,
+      api_key_secret_name: apiKeySecret,
+      thinking_level: thinkingLevel,
+      token_budget: Number(tokenBudget) || 0,
+      system_prompt: systemPrompt,
+      selected_skills: selectedSkills,
+      allowed_secrets: allowedSecrets,
+    };
     try {
-      await api.createAgentProfile({
-        name: profName,
-        runner_type: "pi",
-        provider,
-        model,
-        base_url: baseUrl,
-        api_key_secret_name: apiKeySecret,
-        thinking_level: thinkingLevel,
-        token_budget: Number(tokenBudget) || 0,
-        system_prompt: systemPrompt,
-        selected_skills: selectedSkills,
-        allowed_secrets: allowedSecrets,
-      });
-      setProfName("");
-      setProvider("");
-      setModel("");
-      setBaseUrl("");
-      setApiKeySecret("");
-      setThinkingLevel("");
-      setTokenBudget(0);
-      setSystemPrompt("");
-      setSelectedSkills([]);
-      setAllowedSecrets([]);
+      if (editingProfileId) {
+        await api.updateAgentProfile(editingProfileId, payload);
+      } else {
+        await api.createAgentProfile(payload);
+      }
+      resetProfileForm();
       await loadAll();
+      await onRefreshBoard();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create profile");
+      setError(err instanceof Error ? err.message : "Failed to save profile");
     }
   };
 
@@ -302,10 +328,23 @@ export function SettingsPanel({
           </div>
 
           <form
-            onSubmit={(e) => void handleCreateProfile(e)}
+            onSubmit={(e) => void handleSaveProfile(e)}
             className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
           >
-            <h2 className="text-sm font-semibold text-white">New Agent Profile</h2>
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-white">
+                {editingProfileId ? "Edit Agent Profile" : "New Agent Profile"}
+              </h2>
+              {editingProfileId && (
+                <button
+                  type="button"
+                  onClick={resetProfileForm}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  Cancel edit
+                </button>
+              )}
+            </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
               <div>
                 <label htmlFor="prof-name" className="block text-xs text-slate-300">Profile Name</label>
@@ -468,12 +507,23 @@ export function SettingsPanel({
               </div>
             )}
 
-            <button
-              type="submit"
-              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
-            >
-              Create Profile
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+              >
+                {editingProfileId ? "Update Profile" : "Create Profile"}
+              </button>
+              {editingProfileId && (
+                <button
+                  type="button"
+                  onClick={resetProfileForm}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-300 hover:bg-slate-800"
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
           </form>
 
           <div className="space-y-2">
@@ -488,13 +538,30 @@ export function SettingsPanel({
                     {p.provider} / {p.model} · {p.selected_skills.length} skills · {p.allowed_secrets.length} secrets
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => void api.deleteAgentProfile(p.id).then(loadAll)}
-                  className="text-rose-400 hover:text-rose-300"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label={`Edit profile ${p.name}`}
+                    onClick={() => startEditProfile(p)}
+                    className="rounded border border-slate-700 p-1.5 text-slate-300 hover:border-indigo-400 hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete profile ${p.name}`}
+                    onClick={() => {
+                      if (editingProfileId === p.id) resetProfileForm();
+                      void api.deleteAgentProfile(p.id).then(async () => {
+                        await loadAll();
+                        await onRefreshBoard();
+                      });
+                    }}
+                    className="rounded border border-slate-700 p-1.5 text-rose-400 hover:border-rose-500/50 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>

@@ -225,6 +225,12 @@ function makeInMemoryAPI(
       profiles.push(prof);
       return prof;
     },
+    async updateAgentProfile(id: string, input: Partial<AgentProfileInput>): Promise<AgentProfile> {
+      const found = profiles.find((p) => p.id === id);
+      if (!found) throw new Error("not found");
+      Object.assign(found, input);
+      return { ...found };
+    },
     async deleteAgentProfile(id: string): Promise<void> {
       const idx = profiles.findIndex((p) => p.id === id);
       if (idx >= 0) profiles.splice(idx, 1);
@@ -496,6 +502,14 @@ describe("SoFa Kanban Board", () => {
     await user.click(screen.getByLabelText(/anthropic-api-key/i));
     await user.click(screen.getByRole("button", { name: /create profile/i }));
     expect(await screen.findByText("Claude-Architect")).toBeInTheDocument();
+
+    // Edit existing Agent Profile
+    await user.click(screen.getByRole("button", { name: /edit profile claude-architect/i }));
+    const modelInput = screen.getByLabelText(/^model$/i);
+    await user.clear(modelInput);
+    await user.type(modelInput, "claude-opus-4-5");
+    await user.click(screen.getByRole("button", { name: /update profile/i }));
+    expect(await screen.findByText(/claude-opus-4-5/i)).toBeInTheDocument();
 
     // Columns tab: assign Claude-Architect to Design
     await user.click(screen.getByRole("tab", { name: /columns/i }));

@@ -246,6 +246,7 @@ export interface SofaAPI {
 
   listAgentProfiles(): Promise<AgentProfile[]>;
   createAgentProfile(input: AgentProfileInput): Promise<AgentProfile>;
+  updateAgentProfile(id: string, input: Partial<AgentProfileInput>): Promise<AgentProfile>;
   deleteAgentProfile(id: string): Promise<void>;
 
   listDeployTargets(): Promise<DeployTarget[]>;

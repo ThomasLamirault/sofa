@@ -197,6 +197,13 @@ export const httpSofaAPI: SofaAPI = {
     });
   },
 
+  updateAgentProfile(id: string, input: Partial<AgentProfileInput>): Promise<AgentProfile> {
+    return requestJSON<AgentProfile>(`/api/agent-profiles/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
   async deleteAgentProfile(id: string): Promise<void> {
     await requestJSON(`/api/agent-profiles/${encodeURIComponent(id)}`, {
       method: "DELETE",
