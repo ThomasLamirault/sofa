@@ -328,7 +328,6 @@ describe("SoFa Kanban Board", () => {
     await user.type(within(dialog).getByLabelText(/title/i), "Add OpenBao unseal UI");
     await user.type(within(dialog).getByLabelText(/description/i), "Allow unsealing from the dashboard");
     await user.selectOptions(within(dialog).getByLabelText(/priority/i), "high");
-    await user.type(within(dialog).getByLabelText(/repository/i), "github.com/ThomasLamirault/SoFa");
     await user.type(within(dialog).getByLabelText(/tags/i), "vault, ui");
     await user.click(within(dialog).getByRole("button", { name: /create ticket/i }));
 
@@ -703,15 +702,13 @@ describe("SoFa Kanban Board", () => {
     await user.click(within(projectsPanel).getByRole("button", { name: /save variable/i }));
     expect(await within(projectsPanel).findByText("STAGING_API_KEY")).toBeInTheDocument();
 
-    // Return to Board, create a Ticket, and associate it with SoFa App
+    // Return to Board, create a Ticket, and associate it with SoFa App (no separate Repository input on tickets)
     await user.click(screen.getByRole("button", { name: /back to board/i }));
     await user.click(screen.getByRole("button", { name: /new ticket/i }));
     const dialog = screen.getByRole("dialog", { name: /create draft ticket/i });
+    expect(within(dialog).queryByLabelText(/repository/i)).not.toBeInTheDocument();
     await user.type(within(dialog).getByLabelText(/title/i), "Add dark theme");
     await user.selectOptions(within(dialog).getByLabelText(/^project$/i), "proj-1");
-
-    // Selecting the project auto-fills the Repository field
-    expect(within(dialog).getByLabelText(/repository/i)).toHaveValue("~/Workspaces/WorkspaceDev/sofa");
     await user.click(within(dialog).getByRole("button", { name: /create ticket/i }));
 
     const draftCol = screen.getByRole("region", { name: "Draft" });

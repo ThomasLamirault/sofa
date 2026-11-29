@@ -88,7 +88,7 @@ export interface CreateTicketInput {
   priority: Priority;
   tags: string[];
   project_id?: string;
-  repository: string;
+  repository?: string;
   deploy_target_id?: string;
 }
 

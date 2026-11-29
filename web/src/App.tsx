@@ -102,9 +102,6 @@ function TicketTile({
           {ticket.project_name}
         </div>
       )}
-      {ticket.repository && (
-        <p className="mt-1 truncate text-xs text-slate-400">{ticket.repository}</p>
-      )}
       {ticket.tags.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
           {ticket.tags.map((tag) => (
@@ -251,7 +248,6 @@ export default function App({
 
   // Filters
   const [projectFilter, setProjectFilter] = useState("");
-  const [repositoryFilter, setRepositoryFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "">("");
   const [statusFilter, setStatusFilter] = useState<ExecutionStatus | "">("");
@@ -261,7 +257,6 @@ export default function App({
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<Priority>("medium");
   const [createProjectId, setCreateProjectId] = useState("");
-  const [repository, setRepository] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [createDeployTargetId, setCreateDeployTargetId] = useState("");
 
@@ -274,7 +269,6 @@ export default function App({
   const [editDescription, setEditDescription] = useState("");
   const [editPriority, setEditPriority] = useState<Priority>("medium");
   const [editProjectId, setEditProjectId] = useState("");
-  const [editRepository, setEditRepository] = useState("");
   const [editTagsText, setEditTagsText] = useState("");
   const [editDeployTargetId, setEditDeployTargetId] = useState("");
 
@@ -285,12 +279,11 @@ export default function App({
   const activeFilter: BoardFilter = useMemo(
     () => ({
       project_id: projectFilter || undefined,
-      repository: repositoryFilter.trim() || undefined,
       tag: tagFilter.trim() || undefined,
       priority: priorityFilter || undefined,
       status: statusFilter || undefined,
     }),
-    [projectFilter, repositoryFilter, tagFilter, priorityFilter, statusFilter],
+    [projectFilter, tagFilter, priorityFilter, statusFilter],
   );
 
   const refreshBoard = useCallback(async () => {
@@ -371,23 +364,12 @@ export default function App({
     return Array.from(set).sort();
   }, [board]);
 
-  const knownRepositories = useMemo(() => {
-    const set = new Set<string>();
-    for (const col of board?.columns ?? []) {
-      for (const t of col.tickets) {
-        if (t.repository) set.add(t.repository);
-      }
-    }
-    return Array.from(set).sort();
-  }, [board]);
-
   const openTicketDetail = (ticket: Ticket) => {
     setSelectedTicket(ticket);
     setEditTitle(ticket.title);
     setEditDescription(ticket.description);
     setEditPriority(ticket.priority);
     setEditProjectId(ticket.project_id ?? "");
-    setEditRepository(ticket.repository);
     setEditTagsText(ticket.tags.join(", "));
     setEditDeployTargetId(ticket.deploy_target_id ?? "");
     setSelectedArtifacts([]);
@@ -431,19 +413,8 @@ export default function App({
   const handleSelectCreateProject = (projectId: string) => {
     setCreateProjectId(projectId);
     const proj = projects.find((p) => p.id === projectId);
-    if (proj) {
-      if (proj.repository) setRepository(proj.repository);
-      if (proj.default_deploy_target_id && !createDeployTargetId) {
-        setCreateDeployTargetId(proj.default_deploy_target_id);
-      }
-    }
-  };
-
-  const handleSelectEditProject = (projectId: string) => {
-    setEditProjectId(projectId);
-    const proj = projects.find((p) => p.id === projectId);
-    if (proj && proj.repository) {
-      setEditRepository(proj.repository);
+    if (proj?.default_deploy_target_id && !createDeployTargetId) {
+      setCreateDeployTargetId(proj.default_deploy_target_id);
     }
   };
 
@@ -458,7 +429,6 @@ export default function App({
       description,
       priority,
       project_id: createProjectId || undefined,
-      repository,
       tags,
       deploy_target_id: createDeployTargetId || undefined,
     });
@@ -466,7 +436,6 @@ export default function App({
     setDescription("");
     setPriority("medium");
     setCreateProjectId("");
-    setRepository("");
     setTagsText("");
     setCreateDeployTargetId("");
     setCreateOpen(false);
@@ -486,7 +455,6 @@ export default function App({
       priority: editPriority,
       project_id: editProjectId || undefined,
       clear_project: !editProjectId,
-      repository: editRepository,
       tags,
       deploy_target_id: editDeployTargetId || undefined,
       clear_deploy_target: !editDeployTargetId,
@@ -532,35 +500,19 @@ export default function App({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {projects.length > 0 && (
-            <select
-              aria-label="Filter by project"
-              value={projectFilter}
-              onChange={(e) => setProjectFilter(e.target.value)}
-              className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
-            >
-              <option value="">All projects</option>
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
-          )}
-
-          <input
-            aria-label="Filter by repository"
-            list="sofa-repo-options"
-            value={repositoryFilter}
-            onChange={(e) => setRepositoryFilter(e.target.value)}
-            placeholder="Repository..."
-            className="w-44 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200 placeholder:text-slate-500"
-          />
-          <datalist id="sofa-repo-options">
-            {knownRepositories.map((repo) => (
-              <option key={repo} value={repo} />
+          <select
+            aria-label="Filter by project"
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+          >
+            <option value="">All projects</option>
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
             ))}
-          </datalist>
+          </select>
 
           <input
             aria-label="Filter by tag"
@@ -752,7 +704,12 @@ export default function App({
                     </div>
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                       <div className="flex flex-wrap items-center gap-2">
-                        {ticket.repository && <span>{ticket.repository}</span>}
+                        {ticket.project_name && (
+                          <span className="inline-flex items-center gap-1 rounded bg-indigo-500/15 px-1.5 py-0.5 text-indigo-300">
+                            <FolderKanban className="h-3 w-3" />
+                            {ticket.project_name}
+                          </span>
+                        )}
                         {ticket.tags.map((tag) => (
                           <span key={tag} className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
                             {tag}
@@ -896,25 +853,14 @@ export default function App({
                   onChange={(e) => handleSelectCreateProject(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                 >
-                  <option value="">None (standalone ticket)</option>
+                  <option value="">None (no project)</option>
                   {projects.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.name}
+                      {p.repository ? ` (${p.repository})` : ""}
                     </option>
                   ))}
                 </select>
-              </div>
-              <div>
-                <label htmlFor="ticket-repo" className="block text-xs font-medium text-slate-300">
-                  Repository
-                </label>
-                <input
-                  id="ticket-repo"
-                  value={repository}
-                  onChange={(e) => setRepository(e.target.value)}
-                  placeholder="~/Workspaces/my-repo or https://github.com/owner/repo"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                />
               </div>
               {deployTargets.length > 0 && (
                 <div>
@@ -1039,25 +985,26 @@ export default function App({
                   </select>
                 </div>
               </div>
-              <div>
-                <label htmlFor="edit-project" className="block text-xs font-medium text-slate-300">
-                  Project
-                </label>
-                <select
-                  id="edit-project"
-                  value={editProjectId}
-                  onChange={(e) => handleSelectEditProject(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                >
-                  <option value="">None (standalone ticket)</option>
-                  {projects.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
               <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label htmlFor="edit-project" className="block text-xs font-medium text-slate-300">
+                    Project
+                  </label>
+                  <select
+                    id="edit-project"
+                    value={editProjectId}
+                    onChange={(e) => setEditProjectId(e.target.value)}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                  >
+                    <option value="">None (no project)</option>
+                    {projects.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                        {p.repository ? ` (${p.repository})` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div>
                   <label htmlFor="edit-tags" className="block text-xs font-medium text-slate-300">
                     Tags
@@ -1066,17 +1013,6 @@ export default function App({
                     id="edit-tags"
                     value={editTagsText}
                     onChange={(e) => setEditTagsText(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="edit-repo" className="block text-xs font-medium text-slate-300">
-                    Repository
-                  </label>
-                  <input
-                    id="edit-repo"
-                    value={editRepository}
-                    onChange={(e) => setEditRepository(e.target.value)}
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                   />
                 </div>

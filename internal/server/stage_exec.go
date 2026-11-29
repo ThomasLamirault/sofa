@@ -226,7 +226,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	if t.ProjectID != nil && *t.ProjectID != "" {
 		if p, pErr := s.store.GetProject(ctx, *t.ProjectID); pErr == nil {
 			project = &p
-			if effectiveRepo == "" && strings.TrimSpace(p.Repository) != "" {
+			if strings.TrimSpace(p.Repository) != "" {
 				effectiveRepo = strings.TrimSpace(p.Repository)
 			}
 			if (effectiveDeployTargetID == nil || *effectiveDeployTargetID == "") && p.DefaultDeployTargetID != nil {

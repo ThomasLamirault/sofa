@@ -376,16 +376,22 @@ func (s *Store) UpdateTicket(ctx context.Context, id string, in board.UpdateTick
 	}
 	if in.ClearProject {
 		cur.ProjectID = nil
+		if in.Repository == nil {
+			cur.Repository = ""
+		}
 	} else if in.ProjectID != nil {
 		if *in.ProjectID == "" {
 			cur.ProjectID = nil
+			if in.Repository == nil {
+				cur.Repository = ""
+			}
 		} else {
 			proj, err := s.GetProject(ctx, *in.ProjectID)
 			if err != nil {
 				return board.Ticket{}, err
 			}
 			cur.ProjectID = &proj.ID
-			if in.Repository == nil && cur.Repository == "" && proj.Repository != "" {
+			if in.Repository == nil {
 				cur.Repository = proj.Repository
 			}
 		}
