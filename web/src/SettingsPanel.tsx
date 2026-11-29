@@ -49,10 +49,6 @@ export function SettingsPanel({
   const [libLabel, setLibLabel] = useState("");
   const [libPath, setLibPath] = useState("");
 
-  // Global app settings
-  const [repositoriesRoot, setRepositoriesRoot] = useState("");
-  const [settingsSaved, setSettingsSaved] = useState(false);
-
   // Agent Profile form
   const [profName, setProfName] = useState("");
   const [provider, setProvider] = useState("");
@@ -77,18 +73,16 @@ export function SettingsPanel({
 
   const loadAll = useCallback(async () => {
     try {
-      const [profs, dts, libs, sks, appCfg] = await Promise.all([
+      const [profs, dts, libs, sks] = await Promise.all([
         api.listAgentProfiles(),
         api.listDeployTargets(),
         api.listSkillLibraries(),
         api.listSkills(),
-        api.getSettings(),
       ]);
       setProfiles(profs);
       setTargets(dts);
       setLibraries(libs);
       setSkills(sks);
-      setRepositoriesRoot(appCfg.repositories_root ?? "");
       if (vaultStatus?.initialized && !vaultStatus.sealed && vaultStatus.authenticated) {
         const secs = await api.listSecrets();
         setSecrets(secs);
@@ -154,18 +148,6 @@ export function SettingsPanel({
       await loadAll();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to add skill library");
-    }
-  };
-
-  const handleSaveRepositoriesRoot = async (e: React.FormEvent) => {
-    e.preventDefault();
-    try {
-      const updated = await api.updateSettings({ repositories_root: repositoriesRoot });
-      setRepositoriesRoot(updated.repositories_root);
-      setSettingsSaved(true);
-      setTimeout(() => setSettingsSaved(false), 2000);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save repositories root");
     }
   };
 
@@ -273,29 +255,6 @@ export function SettingsPanel({
 
       {tab === "profiles" && (
         <div className="space-y-6">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-2">
-            <h2 className="text-sm font-semibold text-white">Repositories Root (Remote Clones)</h2>
-            <p className="text-xs text-slate-400">
-              Local directory where remote Git repositories (GitHub/HTTPS/SSH) are cloned before creating per-ticket worktrees. Local paths on tickets (e.g. <code>~/Workspaces/my-repo</code>) are used directly.
-            </p>
-            <form onSubmit={(e) => void handleSaveRepositoriesRoot(e)} className="flex flex-wrap items-center gap-2">
-              <input
-                aria-label="Repositories Root"
-                value={repositoriesRoot}
-                onChange={(e) => setRepositoriesRoot(e.target.value)}
-                placeholder="~/Workspaces/WorkspaceDev (default: ~/.sofa/repositories)"
-                className="flex-1 min-w-[260px] rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-              />
-              <button
-                type="submit"
-                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
-              >
-                Save Root
-              </button>
-              {settingsSaved && <span className="text-xs text-emerald-400">Saved</span>}
-            </form>
-          </div>
-
           <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3">
             <h2 className="text-sm font-semibold text-white">Skill Libraries</h2>
             <form onSubmit={(e) => void handleAddLibrary(e)} className="flex flex-wrap gap-2">

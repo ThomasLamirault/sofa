@@ -9,6 +9,8 @@ import type {
   CreateTicketInput,
   DeployTarget,
   DeployTargetInput,
+  Project,
+  ProjectInput,
   Skill,
   SkillLibrary,
   SofaAPI,
@@ -18,6 +20,7 @@ import type {
   TerminalTransport,
   Ticket,
   UpdateColumnInput,
+  UpdateProjectInput,
   UpdateTicketInput,
   VaultInitResult,
   VaultStatus,
@@ -41,6 +44,7 @@ async function requestJSON<T>(url: string, init?: RequestInit): Promise<T> {
 export const httpSofaAPI: SofaAPI = {
   getBoard(filter?: BoardFilter): Promise<Board> {
     const params = new URLSearchParams();
+    if (filter?.project_id) params.set("project_id", filter.project_id);
     if (filter?.repository) params.set("repository", filter.repository);
     if (filter?.tag) params.set("tag", filter.tag);
     if (filter?.priority) params.set("priority", filter.priority);
@@ -232,6 +236,49 @@ export const httpSofaAPI: SofaAPI = {
       method: "PATCH",
       body: JSON.stringify(input),
     });
+  },
+
+  listProjects(): Promise<Project[]> {
+    return requestJSON<Project[]>("/api/projects");
+  },
+
+  createProject(input: ProjectInput): Promise<Project> {
+    return requestJSON<Project>("/api/projects", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateProject(id: string, input: UpdateProjectInput): Promise<Project> {
+    return requestJSON<Project>(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteProject(id: string): Promise<void> {
+    await requestJSON(`/api/projects/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  putProjectVariable(projectId: string, name: string, value: string): Promise<Project> {
+    return requestJSON<Project>(
+      `/api/projects/${encodeURIComponent(projectId)}/variables/${encodeURIComponent(name)}`,
+      {
+        method: "PUT",
+        body: JSON.stringify({ value }),
+      },
+    );
+  },
+
+  deleteProjectVariable(projectId: string, name: string): Promise<Project> {
+    return requestJSON<Project>(
+      `/api/projects/${encodeURIComponent(projectId)}/variables/${encodeURIComponent(name)}`,
+      {
+        method: "DELETE",
+      },
+    );
   },
 };
 

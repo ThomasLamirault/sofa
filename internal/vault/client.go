@@ -300,3 +300,92 @@ func (c *Client) DeleteSecret(ctx context.Context, name string) error {
 	}
 	return nil
 }
+
+func (c *Client) PutProjectVariable(ctx context.Context, projectID, name, value string) error {
+	if err := validateSecretName(projectID); err != nil {
+		return err
+	}
+	if err := validateSecretName(name); err != nil {
+		return err
+	}
+	if c.getToken() == "" {
+		return ErrLocked
+	}
+	path := "/v1/secret/data/sofa-projects/" + url.PathEscape(projectID) + "/" + url.PathEscape(name)
+	code, raw, err := c.do(ctx, http.MethodPost, path, map[string]any{
+		"data": map[string]string{"value": value},
+	})
+	if err != nil {
+		return fmt.Errorf("put project variable: %w", err)
+	}
+	if code == http.StatusServiceUnavailable || code == http.StatusForbidden {
+		return ErrLocked
+	}
+	if code != http.StatusOK && code != http.StatusNoContent {
+		return fmt.Errorf("put project variable HTTP %d: %s", code, raw)
+	}
+	return nil
+}
+
+func (c *Client) GetProjectVariable(ctx context.Context, projectID, name string) (string, error) {
+	if err := validateSecretName(projectID); err != nil {
+		return "", err
+	}
+	if err := validateSecretName(name); err != nil {
+		return "", err
+	}
+	if c.getToken() == "" {
+		return "", ErrLocked
+	}
+	path := "/v1/secret/data/sofa-projects/" + url.PathEscape(projectID) + "/" + url.PathEscape(name)
+	code, raw, err := c.do(ctx, http.MethodGet, path, nil)
+	if err != nil {
+		return "", fmt.Errorf("get project variable: %w", err)
+	}
+	if code == http.StatusNotFound {
+		return "", ErrNotFound
+	}
+	if code == http.StatusServiceUnavailable || code == http.StatusForbidden {
+		return "", ErrLocked
+	}
+	if code != http.StatusOK {
+		return "", fmt.Errorf("get project variable HTTP %d: %s", code, raw)
+	}
+	var resp struct {
+		Data struct {
+			Data map[string]string `json:"data"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return "", err
+	}
+	val, ok := resp.Data.Data["value"]
+	if !ok {
+		return "", ErrNotFound
+	}
+	return val, nil
+}
+
+func (c *Client) DeleteProjectVariable(ctx context.Context, projectID, name string) error {
+	if err := validateSecretName(projectID); err != nil {
+		return err
+	}
+	if err := validateSecretName(name); err != nil {
+		return err
+	}
+	if c.getToken() == "" {
+		return ErrLocked
+	}
+	path := "/v1/secret/metadata/sofa-projects/" + url.PathEscape(projectID) + "/" + url.PathEscape(name)
+	code, raw, err := c.do(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return fmt.Errorf("delete project variable: %w", err)
+	}
+	if code == http.StatusServiceUnavailable || code == http.StatusForbidden {
+		return ErrLocked
+	}
+	if code != http.StatusNoContent && code != http.StatusOK && code != http.StatusNotFound {
+		return fmt.Errorf("delete project variable HTTP %d: %s", code, raw)
+	}
+	return nil
+}

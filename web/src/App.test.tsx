@@ -51,6 +51,7 @@ function makeInMemoryAPI(
   const profiles: AgentProfile[] = [];
   const targets: DeployTarget[] = opts?.deployTargets ? [...opts.deployTargets] : [];
   const artifacts: Artifact[] = opts?.artifacts ? [...opts.artifacts] : [];
+  const projects: import("./types").Project[] = [];
 
   const columns: Omit<Column, "tickets">[] = [
     { id: "col-draft", board_id: "board-1", stage: "draft", name: "Draft", position: 0, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
@@ -92,6 +93,7 @@ function makeInMemoryAPI(
     },
     async createTicket(input: CreateTicketInput): Promise<Ticket> {
       const now = new Date().toISOString();
+      const proj = projects.find((p) => p.id === input.project_id);
       const created: Ticket = {
         id: `t-${nextID++}`,
         board_id: "board-1",
@@ -101,7 +103,9 @@ function makeInMemoryAPI(
         description: input.description,
         priority: input.priority,
         tags: [...input.tags],
-        repository: input.repository,
+        repository: input.repository || proj?.repository || "",
+        project_id: proj?.id ?? null,
+        project_name: proj?.name ?? "",
         execution_status: "idle",
         column_entered_at: now,
         archived_at: null,
@@ -256,6 +260,47 @@ function makeInMemoryAPI(
     },
     async updateSettings(input) {
       return { repositories_root: input.repositories_root };
+    },
+    async listProjects() {
+      return projects.map((p) => ({ ...p, variable_names: [...p.variable_names] }));
+    },
+    async createProject(input) {
+      const p = {
+        id: `proj-${projects.length + 1}`,
+        name: input.name,
+        description: input.description,
+        repository: input.repository,
+        default_deploy_target_id: input.default_deploy_target_id ?? null,
+        variable_names: [],
+      };
+      projects.push(p);
+      return { ...p };
+    },
+    async updateProject(id, input) {
+      const found = projects.find((p) => p.id === id);
+      if (!found) throw new Error("not found");
+      if (input.name !== undefined) found.name = input.name;
+      if (input.description !== undefined) found.description = input.description;
+      if (input.repository !== undefined) found.repository = input.repository;
+      if (input.clear_deploy_target) found.default_deploy_target_id = null;
+      else if (input.default_deploy_target_id !== undefined) found.default_deploy_target_id = input.default_deploy_target_id;
+      return { ...found, variable_names: [...found.variable_names] };
+    },
+    async deleteProject(id) {
+      const idx = projects.findIndex((p) => p.id === id);
+      if (idx >= 0) projects.splice(idx, 1);
+    },
+    async putProjectVariable(projectId, name) {
+      const found = projects.find((p) => p.id === projectId);
+      if (!found) throw new Error("not found");
+      if (!found.variable_names.includes(name)) found.variable_names.push(name);
+      return { ...found, variable_names: [...found.variable_names] };
+    },
+    async deleteProjectVariable(projectId, name) {
+      const found = projects.find((p) => p.id === projectId);
+      if (!found) throw new Error("not found");
+      found.variable_names = found.variable_names.filter((v) => v !== name);
+      return { ...found, variable_names: [...found.variable_names] };
     },
   };
 
@@ -631,5 +676,46 @@ describe("SoFa Kanban Board", () => {
       "href",
       "/api/tickets/t-done/report",
     );
+  });
+
+  it("manages Projects with Vault variables in the Projects tab and associates a new Ticket with a Project", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI();
+
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+
+    // Open Projects tab from the top navigation bar
+    await user.click(screen.getByRole("button", { name: /^projects$/i }));
+    const projectsPanel = await screen.findByRole("region", { name: /projects/i });
+
+    // Create a Project
+    await user.type(within(projectsPanel).getByLabelText(/project name/i), "SoFa App");
+    await user.type(within(projectsPanel).getByLabelText(/project repository/i), "~/Workspaces/WorkspaceDev/sofa");
+    await user.type(within(projectsPanel).getByLabelText(/project description/i), "Main software factory app");
+    await user.click(within(projectsPanel).getByRole("button", { name: /create project/i }));
+
+    expect(await within(projectsPanel).findByText("SoFa App")).toBeInTheDocument();
+
+    // Add a Vault variable to the Project
+    await user.type(within(projectsPanel).getByLabelText(/variable name/i), "STAGING_API_KEY");
+    await user.type(within(projectsPanel).getByLabelText(/variable value/i), "secret-val-123");
+    await user.click(within(projectsPanel).getByRole("button", { name: /save variable/i }));
+    expect(await within(projectsPanel).findByText("STAGING_API_KEY")).toBeInTheDocument();
+
+    // Return to Board, create a Ticket, and associate it with SoFa App
+    await user.click(screen.getByRole("button", { name: /back to board/i }));
+    await user.click(screen.getByRole("button", { name: /new ticket/i }));
+    const dialog = screen.getByRole("dialog", { name: /create draft ticket/i });
+    await user.type(within(dialog).getByLabelText(/title/i), "Add dark theme");
+    await user.selectOptions(within(dialog).getByLabelText(/^project$/i), "proj-1");
+
+    // Selecting the project auto-fills the Repository field
+    expect(within(dialog).getByLabelText(/repository/i)).toHaveValue("~/Workspaces/WorkspaceDev/sofa");
+    await user.click(within(dialog).getByRole("button", { name: /create ticket/i }));
+
+    const draftCol = screen.getByRole("region", { name: "Draft" });
+    expect(await within(draftCol).findByText("Add dark theme")).toBeInTheDocument();
+    expect(within(draftCol).getByText("SoFa App")).toBeInTheDocument();
   });
 });

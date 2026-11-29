@@ -219,12 +219,50 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		}
 	}
 
+	effectiveRepo := strings.TrimSpace(t.Repository)
+	effectiveDeployTargetID := t.DeployTargetID
+	var project *board.Project
+	var projectVarEnvNames []string
+	if t.ProjectID != nil && *t.ProjectID != "" {
+		if p, pErr := s.store.GetProject(ctx, *t.ProjectID); pErr == nil {
+			project = &p
+			if effectiveRepo == "" && strings.TrimSpace(p.Repository) != "" {
+				effectiveRepo = strings.TrimSpace(p.Repository)
+			}
+			if (effectiveDeployTargetID == nil || *effectiveDeployTargetID == "") && p.DefaultDeployTargetID != nil {
+				effectiveDeployTargetID = p.DefaultDeployTargetID
+			}
+			env["SOFA_PROJECT_ID"] = p.ID
+			env["SOFA_PROJECT_NAME"] = p.Name
+			if s.vault != nil {
+				for _, varName := range p.VariableNames {
+					val, vErr := s.vault.GetProjectVariable(ctx, p.ID, varName)
+					if vErr != nil || val == "" {
+						continue
+					}
+					secretValues = append(secretValues, val)
+					sanitized := board.SanitizeEnvName(varName)
+					env["SOFA_PROJECT_VAR_"+sanitized] = val
+					if !isProtectedEnvName(sanitized) {
+						env[sanitized] = val
+						projectVarEnvNames = append(projectVarEnvNames, sanitized)
+					} else {
+						projectVarEnvNames = append(projectVarEnvNames, "SOFA_PROJECT_VAR_"+sanitized)
+					}
+					if githubToken == "" && strings.Contains(strings.ToLower(varName), "github") {
+						githubToken = val
+					}
+				}
+			}
+		}
+	}
+
 	reposRoot := os.Getenv("SOFA_REPOSITORIES_ROOT")
 	if appSettings, err := s.store.GetSettings(ctx); err == nil && strings.TrimSpace(appSettings.RepositoriesRoot) != "" {
 		reposRoot = appSettings.RepositoriesRoot
 	}
 
-	ws, err := s.workspaces.PrepareWithRoot(ctx, t.ID, t.Title, t.Repository, reposRoot, gitops.GitHubAuthEnv(githubToken))
+	ws, err := s.workspaces.PrepareWithRoot(ctx, t.ID, t.Title, effectiveRepo, reposRoot, gitops.GitHubAuthEnv(githubToken))
 	if err != nil {
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
 		return board.StageRun{}, nil, err
@@ -264,8 +302,8 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 
 	deployCleanup := func() {}
 	var deployPrompt string
-	if t.Stage == board.StageDeploy && t.DeployTargetID != nil && *t.DeployTargetID != "" {
-		if target, dtErr := s.store.GetDeployTarget(ctx, *t.DeployTargetID); dtErr == nil {
+	if t.Stage == board.StageDeploy && effectiveDeployTargetID != nil && *effectiveDeployTargetID != "" {
+		if target, dtErr := s.store.GetDeployTarget(ctx, *effectiveDeployTargetID); dtErr == nil {
 			var fetcher deploy.SecretFetcher
 			if s.vault != nil {
 				fetcher = s.vault.GetSecret
@@ -296,8 +334,18 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 
 	var initialBuilder strings.Builder
-	fmt.Fprintf(&initialBuilder, "Ticket: %s\nStage: %s\nRepository: %s\nBranch: %s\nArtifactsDir: %s\n\n%s",
-		t.Title, t.Stage, t.Repository, ws.Branch, artifactDir, t.Description)
+	fmt.Fprintf(&initialBuilder, "Ticket: %s\nStage: %s\nRepository: %s\nBranch: %s\nArtifactsDir: %s\n",
+		t.Title, t.Stage, effectiveRepo, ws.Branch, artifactDir)
+	if project != nil {
+		fmt.Fprintf(&initialBuilder, "Project: %s\n", project.Name)
+		if project.Description != "" {
+			fmt.Fprintf(&initialBuilder, "ProjectDescription: %s\n", project.Description)
+		}
+		if len(projectVarEnvNames) > 0 {
+			fmt.Fprintf(&initialBuilder, "ProjectVariables (available as environment variables for testing/deployment): %s\n", strings.Join(projectVarEnvNames, ", "))
+		}
+	}
+	fmt.Fprintf(&initialBuilder, "\n%s", t.Description)
 	if handoff := buildStageHandoffContext(t.Stage, latestArtifacts); handoff != "" {
 		fmt.Fprintf(&initialBuilder, "\n\n%s", handoff)
 	}
@@ -331,7 +379,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		stage:       t.Stage,
 		artifactDir: artifactDir,
 		repoDir:     ws.RepoDir,
-		repoURL:     t.Repository,
+		repoURL:     effectiveRepo,
 		branch:      ws.Branch,
 		githubToken: githubToken,
 		tokenBudget: profile.TokenBudget,
@@ -392,6 +440,18 @@ func (s *Server) finalizeArtifactsAndGitOps(ctx context.Context, active *activeS
 			_ = s.store.UpdateTicketDelivery(ctx, active.ticketID, active.branch, syncRes.PRURL, nil)
 			s.events.publish("ticket.updated", map[string]any{"id": active.ticketID, "pr_url": syncRes.PRURL})
 		}
+	}
+}
+
+func isProtectedEnvName(name string) bool {
+	switch name {
+	case "", "PATH", "HOME", "USER", "SHELL", "TERM", "PWD", "TMPDIR",
+		"PI_CODING_AGENT_DIR", "SOFA_BRIDGE_URL", "SOFA_BRIDGE_TOKEN",
+		"SOFA_TICKET_ID", "SOFA_STAGE", "SOFA_RUN_ID", "SOFA_ARTIFACTS_DIR",
+		"SOFA_BRANCH", "SOFA_PROJECT_ID", "SOFA_PROJECT_NAME":
+		return true
+	default:
+		return false
 	}
 }
 

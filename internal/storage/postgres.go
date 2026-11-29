@@ -45,7 +45,7 @@ func (s *Store) Close() {
 }
 
 func (s *Store) ResetForTest(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE app_settings, ticket_artifacts, stage_runs, tickets, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE app_settings, ticket_artifacts, stage_runs, tickets, projects, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
 		return fmt.Errorf("truncate tables: %w", err)
 	}
 	return s.ensureDefaultBoard(ctx)
@@ -206,20 +206,22 @@ func (s *Store) GetDefaultBoard(ctx context.Context, filter board.BoardFilter) (
 
 	tRows, err := s.pool.Query(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
-		        t.priority, t.tags, t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
+		        t.priority, t.tags, t.project_id, COALESCE(p.name, ''), t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
 		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
+		 LEFT JOIN projects p ON p.id = t.project_id
 		 WHERE t.board_id = $1
 		   AND t.archived_at IS NULL
 		   AND ($2 = '' OR t.repository = $2)
 		   AND ($3::jsonb IS NULL OR t.tags @> $3::jsonb)
 		   AND ($4 = '' OR t.priority = $4)
 		   AND ($5 = '' OR t.execution_status = $5)
+		   AND ($6 = '' OR t.project_id::text = $6)
 		 ORDER BY
 		   CASE t.priority WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END ASC,
 		   t.column_entered_at ASC`,
-		b.ID, filter.Repository, tagJSON, string(filter.Priority), string(filter.Status),
+		b.ID, filter.Repository, tagJSON, string(filter.Priority), string(filter.Status), filter.ProjectID,
 	)
 	if err != nil {
 		return board.Board{}, fmt.Errorf("query tickets: %w", err)
@@ -248,7 +250,7 @@ func scanTicketRow(row pgx.Row) (board.Ticket, error) {
 	var tagsRaw, metricsRaw []byte
 	err := row.Scan(
 		&t.ID, &t.BoardID, &t.ColumnID, &stageKey, &t.Title, &t.Description,
-		&priority, &tagsRaw, &t.Repository, &t.DeployTargetID, &t.BranchName, &t.PRURL, &metricsRaw,
+		&priority, &tagsRaw, &t.ProjectID, &t.ProjectName, &t.Repository, &t.DeployTargetID, &t.BranchName, &t.PRURL, &metricsRaw,
 		&status, &t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
@@ -287,6 +289,21 @@ func (s *Store) CreateTicket(ctx context.Context, in board.CreateTicketInput) (b
 		return board.Ticket{}, fmt.Errorf("find draft column: %w", err)
 	}
 
+	var projectID *string
+	if in.ProjectID != nil && *in.ProjectID != "" {
+		proj, err := s.GetProject(ctx, *in.ProjectID)
+		if err != nil {
+			return board.Ticket{}, err
+		}
+		projectID = &proj.ID
+		if in.Repository == "" && proj.Repository != "" {
+			in.Repository = proj.Repository
+		}
+		if (in.DeployTargetID == nil || *in.DeployTargetID == "") && proj.DefaultDeployTargetID != nil {
+			in.DeployTargetID = proj.DefaultDeployTargetID
+		}
+	}
+
 	tagsRaw, err := json.Marshal(in.Tags)
 	if err != nil {
 		return board.Ticket{}, err
@@ -299,10 +316,10 @@ func (s *Store) CreateTicket(ctx context.Context, in board.CreateTicketInput) (b
 
 	var newID string
 	err = s.pool.QueryRow(ctx,
-		`INSERT INTO tickets (board_id, column_id, title, description, priority, tags, repository, deploy_target_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+		`INSERT INTO tickets (board_id, column_id, title, description, priority, tags, project_id, repository, deploy_target_id)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 RETURNING id`,
-		boardID, draftColID, in.Title, in.Description, string(in.Priority), tagsRaw, in.Repository, deployTargetID,
+		boardID, draftColID, in.Title, in.Description, string(in.Priority), tagsRaw, projectID, in.Repository, deployTargetID,
 	).Scan(&newID)
 	if err != nil {
 		return board.Ticket{}, fmt.Errorf("insert ticket: %w", err)
@@ -314,10 +331,11 @@ func (s *Store) CreateTicket(ctx context.Context, in board.CreateTicketInput) (b
 func (s *Store) GetTicket(ctx context.Context, id string) (board.Ticket, error) {
 	row := s.pool.QueryRow(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
-		        t.priority, t.tags, t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
+		        t.priority, t.tags, t.project_id, COALESCE(p.name, ''), t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
 		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
+		 LEFT JOIN projects p ON p.id = t.project_id
 		 WHERE t.id = $1`,
 		id,
 	)
@@ -356,6 +374,22 @@ func (s *Store) UpdateTicket(ctx context.Context, id string, in board.UpdateTick
 	if in.Tags != nil {
 		cur.Tags = *in.Tags
 	}
+	if in.ClearProject {
+		cur.ProjectID = nil
+	} else if in.ProjectID != nil {
+		if *in.ProjectID == "" {
+			cur.ProjectID = nil
+		} else {
+			proj, err := s.GetProject(ctx, *in.ProjectID)
+			if err != nil {
+				return board.Ticket{}, err
+			}
+			cur.ProjectID = &proj.ID
+			if in.Repository == nil && cur.Repository == "" && proj.Repository != "" {
+				cur.Repository = proj.Repository
+			}
+		}
+	}
 	if in.Repository != nil {
 		cur.Repository = *in.Repository
 	}
@@ -376,9 +410,9 @@ func (s *Store) UpdateTicket(ctx context.Context, id string, in board.UpdateTick
 
 	_, err = s.pool.Exec(ctx,
 		`UPDATE tickets
-		 SET title = $2, description = $3, priority = $4, tags = $5, repository = $6, deploy_target_id = $7, updated_at = now()
+		 SET title = $2, description = $3, priority = $4, tags = $5, project_id = $6, repository = $7, deploy_target_id = $8, updated_at = now()
 		 WHERE id = $1`,
-		id, cur.Title, cur.Description, string(cur.Priority), tagsRaw, cur.Repository, cur.DeployTargetID,
+		id, cur.Title, cur.Description, string(cur.Priority), tagsRaw, cur.ProjectID, cur.Repository, cur.DeployTargetID,
 	)
 	if err != nil {
 		return board.Ticket{}, fmt.Errorf("update ticket: %w", err)
@@ -445,10 +479,11 @@ func (s *Store) ArchiveTicket(ctx context.Context, id string) (board.Ticket, err
 func (s *Store) ListArchivedTickets(ctx context.Context) ([]board.Ticket, error) {
 	rows, err := s.pool.Query(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
-		        t.priority, t.tags, t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
+		        t.priority, t.tags, t.project_id, COALESCE(p.name, ''), t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
 		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
+		 LEFT JOIN projects p ON p.id = t.project_id
 		 WHERE t.archived_at IS NOT NULL
 		 ORDER BY t.archived_at DESC`,
 	)

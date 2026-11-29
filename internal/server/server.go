@@ -79,6 +79,7 @@ func New(cfg Config) *Server {
 	s.registerVaultRoutes()
 	s.registerSkillRoutes()
 	s.registerConfigRoutes()
+	s.registerProjectRoutes()
 	s.registerTerminalRoutes()
 	s.registerDeliveryRoutes()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {
@@ -127,6 +128,7 @@ func (s *Server) handleGetBoard(w http.ResponseWriter, r *http.Request) {
 	}
 	q := r.URL.Query()
 	filter := board.BoardFilter{
+		ProjectID:  q.Get("project_id"),
 		Repository: q.Get("repository"),
 		Tag:        q.Get("tag"),
 		Priority:   board.Priority(q.Get("priority")),

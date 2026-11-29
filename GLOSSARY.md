@@ -19,7 +19,7 @@ A slot on a Board bound to a single Stage, holding its operational configuration
 _Avoid_: Lane, list, bucket
 
 **Ticket**:
-A single unit of software work—carrying a title, description, priority, tags, and a target Repository—moved manually by the user across Stages.
+A single unit of software work—carrying a title, description, priority, tags, optional Project, and a target Repository—moved manually by the user across Stages.
 _Avoid_: Card, issue, task, work item
 
 **Priority**:
@@ -56,11 +56,15 @@ _Avoid_: Credit, cost unit
 An optional upper limit on model token consumption configured on an Agent Profile.
 _Avoid_: Token limit, API quota
 
-### Repositories, Artifacts & Delivery
+### Projects, Repositories, Artifacts & Delivery
+
+**Project**:
+A named, reusable software context combining a target Repository, description, optional default Deploy Target, and Vault-backed variables injected into AI agents for Tickets linked to that Project.
+_Avoid_: App config, workspace config
 
 **Repository**:
-A Git source codebase referenced by one or more Tickets, optionally associated with a default Deploy Target.
-_Avoid_: Repo, project, codebase
+A Git source codebase (local path or remote URL) referenced by a Project or directly by a Ticket.
+_Avoid_: Repo, codebase
 
 **Workspace**:
 An isolated local working copy and dedicated Git branch belonging exclusively to a single Ticket across its active lifecycle.

@@ -54,6 +54,7 @@ type CreateTicketInput struct {
 	Description    string   `json:"description"`
 	Priority       Priority `json:"priority"`
 	Tags           []string `json:"tags"`
+	ProjectID      *string  `json:"project_id"`
 	Repository     string   `json:"repository"`
 	DeployTargetID *string  `json:"deploy_target_id"`
 }
@@ -63,6 +64,8 @@ type UpdateTicketInput struct {
 	Description    *string   `json:"description"`
 	Priority       *Priority `json:"priority"`
 	Tags           *[]string `json:"tags"`
+	ProjectID      *string   `json:"project_id"`
+	ClearProject   bool      `json:"clear_project"`
 	Repository     *string   `json:"repository"`
 	DeployTargetID *string   `json:"deploy_target_id"`
 	ClearDeploy    bool      `json:"clear_deploy_target"`
@@ -139,6 +142,7 @@ const (
 )
 
 type BoardFilter struct {
+	ProjectID  string
 	Repository string
 	Tag        string
 	Priority   Priority
@@ -304,6 +308,45 @@ type AppSettings struct {
 	RepositoriesRoot string `json:"repositories_root"`
 }
 
+type Project struct {
+	ID                    string    `json:"id"`
+	Name                  string    `json:"name"`
+	Description           string    `json:"description"`
+	Repository            string    `json:"repository"`
+	DefaultDeployTargetID *string   `json:"default_deploy_target_id,omitempty"`
+	VariableNames         []string  `json:"variable_names"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+type ProjectInput struct {
+	Name                  string  `json:"name"`
+	Description           string  `json:"description"`
+	Repository            string  `json:"repository"`
+	DefaultDeployTargetID *string `json:"default_deploy_target_id"`
+}
+
+func (in *ProjectInput) NormalizeAndValidate() error {
+	in.Name = strings.TrimSpace(in.Name)
+	in.Description = strings.TrimSpace(in.Description)
+	in.Repository = strings.TrimSpace(in.Repository)
+	if in.Name == "" {
+		return ErrInvalidInput
+	}
+	if in.DefaultDeployTargetID != nil && strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
+		in.DefaultDeployTargetID = nil
+	}
+	return nil
+}
+
+type UpdateProjectInput struct {
+	Name                  *string `json:"name"`
+	Description           *string `json:"description"`
+	Repository            *string `json:"repository"`
+	DefaultDeployTargetID *string `json:"default_deploy_target_id"`
+	ClearDeployTarget     bool    `json:"clear_deploy_target"`
+}
+
 func SanitizeEnvName(name string) string {
 	var b strings.Builder
 	for _, r := range strings.ToUpper(name) {
@@ -364,6 +407,8 @@ type Ticket struct {
 	Description     string          `json:"description"`
 	Priority        Priority        `json:"priority"`
 	Tags            []string        `json:"tags"`
+	ProjectID       *string         `json:"project_id,omitempty"`
+	ProjectName     string          `json:"project_name,omitempty"`
 	Repository      string          `json:"repository"`
 	DeployTargetID  *string         `json:"deploy_target_id,omitempty"`
 	BranchName      string          `json:"branch_name,omitempty"`

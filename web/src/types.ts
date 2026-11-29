@@ -39,6 +39,8 @@ export interface Ticket {
   description: string;
   priority: Priority;
   tags: string[];
+  project_id?: string | null;
+  project_name?: string;
   repository: string;
   deploy_target_id?: string | null;
   branch_name?: string;
@@ -73,6 +75,7 @@ export interface Board {
 }
 
 export interface BoardFilter {
+  project_id?: string;
   repository?: string;
   tag?: string;
   priority?: Priority | "";
@@ -84,6 +87,7 @@ export interface CreateTicketInput {
   description: string;
   priority: Priority;
   tags: string[];
+  project_id?: string;
   repository: string;
   deploy_target_id?: string;
 }
@@ -93,6 +97,8 @@ export interface UpdateTicketInput {
   description?: string;
   priority?: Priority;
   tags?: string[];
+  project_id?: string;
+  clear_project?: boolean;
   repository?: string;
   deploy_target_id?: string;
   clear_deploy_target?: boolean;
@@ -188,6 +194,30 @@ export interface AppSettings {
   repositories_root: string;
 }
 
+export interface Project {
+  id: string;
+  name: string;
+  description: string;
+  repository: string;
+  default_deploy_target_id?: string | null;
+  variable_names: string[];
+}
+
+export interface ProjectInput {
+  name: string;
+  description: string;
+  repository: string;
+  default_deploy_target_id?: string;
+}
+
+export interface UpdateProjectInput {
+  name?: string;
+  description?: string;
+  repository?: string;
+  default_deploy_target_id?: string;
+  clear_deploy_target?: boolean;
+}
+
 export interface SofaAPI {
   getBoard(filter?: BoardFilter): Promise<Board>;
   createTicket(input: CreateTicketInput): Promise<Ticket>;
@@ -226,4 +256,11 @@ export interface SofaAPI {
 
   getSettings(): Promise<AppSettings>;
   updateSettings(input: AppSettings): Promise<AppSettings>;
+
+  listProjects(): Promise<Project[]>;
+  createProject(input: ProjectInput): Promise<Project>;
+  updateProject(id: string, input: UpdateProjectInput): Promise<Project>;
+  deleteProject(id: string): Promise<void>;
+  putProjectVariable(projectId: string, name: string, value: string): Promise<Project>;
+  deleteProjectVariable(projectId: string, name: string): Promise<Project>;
 }

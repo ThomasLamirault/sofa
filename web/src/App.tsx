@@ -9,8 +9,9 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import { Archive, ArrowLeft, Download, ExternalLink, Lock, Plus, Settings, Terminal as TerminalIcon, X } from "lucide-react";
+import { Archive, ArrowLeft, Download, ExternalLink, FolderKanban, Lock, Plus, Settings, Terminal as TerminalIcon, X } from "lucide-react";
 import { httpSofaAPI, wsTerminalTransport } from "./api";
+import { ProjectsPanel } from "./ProjectsPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { TerminalDrawer } from "./TerminalDrawer";
 import type {
@@ -21,6 +22,7 @@ import type {
   DeployTarget,
   ExecutionStatus,
   Priority,
+  Project,
   SofaAPI,
   Stage,
   StageRun,
@@ -94,8 +96,14 @@ function TicketTile({
           {ticket.priority}
         </span>
       </div>
+      {ticket.project_name && (
+        <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[11px] font-medium text-indigo-300">
+          <FolderKanban className="h-3 w-3" />
+          {ticket.project_name}
+        </div>
+      )}
       {ticket.repository && (
-        <p className="mt-1.5 truncate text-xs text-slate-400">{ticket.repository}</p>
+        <p className="mt-1 truncate text-xs text-slate-400">{ticket.repository}</p>
       )}
       {ticket.tags.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
@@ -232,15 +240,17 @@ export default function App({
   terminalTransport = wsTerminalTransport,
 }: AppProps) {
   const [board, setBoard] = useState<Board | null>(null);
-  const [view, setView] = useState<"board" | "archive" | "settings">("board");
+  const [view, setView] = useState<"board" | "projects" | "archive" | "settings">("board");
   const [archivedTickets, setArchivedTickets] = useState<Ticket[]>([]);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
   const [deployTargets, setDeployTargets] = useState<DeployTarget[]>([]);
+  const [projects, setProjects] = useState<Project[]>([]);
   const [terminalTicketId, setTerminalTicketId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
   // Filters
+  const [projectFilter, setProjectFilter] = useState("");
   const [repositoryFilter, setRepositoryFilter] = useState("");
   const [tagFilter, setTagFilter] = useState("");
   const [priorityFilter, setPriorityFilter] = useState<Priority | "">("");
@@ -250,6 +260,7 @@ export default function App({
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<Priority>("medium");
+  const [createProjectId, setCreateProjectId] = useState("");
   const [repository, setRepository] = useState("");
   const [tagsText, setTagsText] = useState("");
   const [createDeployTargetId, setCreateDeployTargetId] = useState("");
@@ -262,6 +273,7 @@ export default function App({
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editPriority, setEditPriority] = useState<Priority>("medium");
+  const [editProjectId, setEditProjectId] = useState("");
   const [editRepository, setEditRepository] = useState("");
   const [editTagsText, setEditTagsText] = useState("");
   const [editDeployTargetId, setEditDeployTargetId] = useState("");
@@ -272,12 +284,13 @@ export default function App({
 
   const activeFilter: BoardFilter = useMemo(
     () => ({
+      project_id: projectFilter || undefined,
       repository: repositoryFilter.trim() || undefined,
       tag: tagFilter.trim() || undefined,
       priority: priorityFilter || undefined,
       status: statusFilter || undefined,
     }),
-    [repositoryFilter, tagFilter, priorityFilter, statusFilter],
+    [projectFilter, repositoryFilter, tagFilter, priorityFilter, statusFilter],
   );
 
   const refreshBoard = useCallback(async () => {
@@ -315,6 +328,14 @@ export default function App({
     }
   }, [api]);
 
+  const refreshProjects = useCallback(async () => {
+    try {
+      setProjects(await api.listProjects());
+    } catch {
+      // Ignore if endpoint unavailable
+    }
+  }, [api]);
+
   useEffect(() => {
     void refreshBoard();
   }, [refreshBoard]);
@@ -322,7 +343,8 @@ export default function App({
   useEffect(() => {
     void refreshVaultStatus();
     void refreshDeployTargets();
-  }, [refreshVaultStatus, refreshDeployTargets]);
+    void refreshProjects();
+  }, [refreshVaultStatus, refreshDeployTargets, refreshProjects]);
 
   useEffect(() => {
     if (view === "archive") {
@@ -364,6 +386,7 @@ export default function App({
     setEditTitle(ticket.title);
     setEditDescription(ticket.description);
     setEditPriority(ticket.priority);
+    setEditProjectId(ticket.project_id ?? "");
     setEditRepository(ticket.repository);
     setEditTagsText(ticket.tags.join(", "));
     setEditDeployTargetId(ticket.deploy_target_id ?? "");
@@ -405,6 +428,25 @@ export default function App({
     await refreshBoard();
   };
 
+  const handleSelectCreateProject = (projectId: string) => {
+    setCreateProjectId(projectId);
+    const proj = projects.find((p) => p.id === projectId);
+    if (proj) {
+      if (proj.repository) setRepository(proj.repository);
+      if (proj.default_deploy_target_id && !createDeployTargetId) {
+        setCreateDeployTargetId(proj.default_deploy_target_id);
+      }
+    }
+  };
+
+  const handleSelectEditProject = (projectId: string) => {
+    setEditProjectId(projectId);
+    const proj = projects.find((p) => p.id === projectId);
+    if (proj && proj.repository) {
+      setEditRepository(proj.repository);
+    }
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const tags = tagsText
@@ -415,6 +457,7 @@ export default function App({
       title,
       description,
       priority,
+      project_id: createProjectId || undefined,
       repository,
       tags,
       deploy_target_id: createDeployTargetId || undefined,
@@ -422,6 +465,7 @@ export default function App({
     setTitle("");
     setDescription("");
     setPriority("medium");
+    setCreateProjectId("");
     setRepository("");
     setTagsText("");
     setCreateDeployTargetId("");
@@ -440,6 +484,8 @@ export default function App({
       title: editTitle,
       description: editDescription,
       priority: editPriority,
+      project_id: editProjectId || undefined,
+      clear_project: !editProjectId,
       repository: editRepository,
       tags,
       deploy_target_id: editDeployTargetId || undefined,
@@ -486,6 +532,22 @@ export default function App({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {projects.length > 0 && (
+            <select
+              aria-label="Filter by project"
+              value={projectFilter}
+              onChange={(e) => setProjectFilter(e.target.value)}
+              className="rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs text-slate-200"
+            >
+              <option value="">All projects</option>
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           <input
             aria-label="Filter by repository"
             list="sofa-repo-options"
@@ -541,6 +603,24 @@ export default function App({
             <option value="failed">Failed</option>
             <option value="cancelled">Cancelled</option>
           </select>
+
+          <button
+            type="button"
+            onClick={() => setView((v) => (v === "projects" ? "board" : "projects"))}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
+          >
+            {view === "projects" ? (
+              <>
+                <ArrowLeft className="h-4 w-4" />
+                Back to Board
+              </>
+            ) : (
+              <>
+                <FolderKanban className="h-4 w-4" />
+                Projects
+              </>
+            )}
+          </button>
 
           <button
             type="button"
@@ -616,7 +696,18 @@ export default function App({
       )}
 
       <main className="flex-1 overflow-x-auto p-6">
-        {view === "settings" ? (
+        {view === "projects" ? (
+          <ProjectsPanel
+            api={api}
+            deployTargets={deployTargets}
+            vaultStatus={vaultStatus}
+            onProjectsChanged={async () => {
+              await refreshProjects();
+              await refreshBoard();
+            }}
+            onOpenSettings={() => setView("settings")}
+          />
+        ) : view === "settings" ? (
           <SettingsPanel
             api={api}
             board={board}
@@ -796,6 +887,24 @@ export default function App({
                 </div>
               </div>
               <div>
+                <label htmlFor="ticket-project" className="block text-xs font-medium text-slate-300">
+                  Project
+                </label>
+                <select
+                  id="ticket-project"
+                  value={createProjectId}
+                  onChange={(e) => handleSelectCreateProject(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="">None (standalone ticket)</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
                 <label htmlFor="ticket-repo" className="block text-xs font-medium text-slate-300">
                   Repository
                 </label>
@@ -929,6 +1038,24 @@ export default function App({
                     ))}
                   </select>
                 </div>
+              </div>
+              <div>
+                <label htmlFor="edit-project" className="block text-xs font-medium text-slate-300">
+                  Project
+                </label>
+                <select
+                  id="edit-project"
+                  value={editProjectId}
+                  onChange={(e) => handleSelectEditProject(e.target.value)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                >
+                  <option value="">None (standalone ticket)</option>
+                  {projects.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div className="grid grid-cols-2 gap-3">
                 <div>

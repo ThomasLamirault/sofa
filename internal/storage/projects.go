@@ -1,0 +1,177 @@
+package storage
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/jackc/pgx/v5"
+)
+
+func scanProject(row pgx.Row) (board.Project, error) {
+	var p board.Project
+	var varsRaw []byte
+	err := row.Scan(
+		&p.ID, &p.Name, &p.Description, &p.Repository, &p.DefaultDeployTargetID,
+		&varsRaw, &p.CreatedAt, &p.UpdatedAt,
+	)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return board.Project{}, board.ErrNotFound
+		}
+		return board.Project{}, err
+	}
+	if err := json.Unmarshal(varsRaw, &p.VariableNames); err != nil || p.VariableNames == nil {
+		p.VariableNames = []string{}
+	}
+	return p, nil
+}
+
+func (s *Store) CreateProject(ctx context.Context, in board.ProjectInput) (board.Project, error) {
+	if err := in.NormalizeAndValidate(); err != nil {
+		return board.Project{}, err
+	}
+	row := s.pool.QueryRow(ctx,
+		`INSERT INTO projects (name, description, repository, default_deploy_target_id)
+		 VALUES ($1, $2, $3, $4)
+		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, created_at, updated_at`,
+		in.Name, in.Description, in.Repository, in.DefaultDeployTargetID,
+	)
+	return scanProject(row)
+}
+
+func (s *Store) ListProjects(ctx context.Context) ([]board.Project, error) {
+	rows, err := s.pool.Query(ctx,
+		`SELECT id, name, description, repository, default_deploy_target_id, variable_names, created_at, updated_at
+		 FROM projects ORDER BY name ASC`,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("list projects: %w", err)
+	}
+	defer rows.Close()
+
+	out := []board.Project{}
+	for rows.Next() {
+		p, err := scanProject(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) GetProject(ctx context.Context, id string) (board.Project, error) {
+	row := s.pool.QueryRow(ctx,
+		`SELECT id, name, description, repository, default_deploy_target_id, variable_names, created_at, updated_at
+		 FROM projects WHERE id = $1`,
+		id,
+	)
+	return scanProject(row)
+}
+
+func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdateProjectInput) (board.Project, error) {
+	cur, err := s.GetProject(ctx, id)
+	if err != nil {
+		return board.Project{}, err
+	}
+	merged := board.ProjectInput{
+		Name:                  cur.Name,
+		Description:           cur.Description,
+		Repository:            cur.Repository,
+		DefaultDeployTargetID: cur.DefaultDeployTargetID,
+	}
+	if in.Name != nil {
+		merged.Name = *in.Name
+	}
+	if in.Description != nil {
+		merged.Description = *in.Description
+	}
+	if in.Repository != nil {
+		merged.Repository = *in.Repository
+	}
+	if in.ClearDeployTarget {
+		merged.DefaultDeployTargetID = nil
+	} else if in.DefaultDeployTargetID != nil {
+		if strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
+			merged.DefaultDeployTargetID = nil
+		} else {
+			merged.DefaultDeployTargetID = in.DefaultDeployTargetID
+		}
+	}
+	if err := merged.NormalizeAndValidate(); err != nil {
+		return board.Project{}, err
+	}
+	row := s.pool.QueryRow(ctx,
+		`UPDATE projects
+		 SET name = $2, description = $3, repository = $4, default_deploy_target_id = $5, updated_at = now()
+		 WHERE id = $1
+		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, created_at, updated_at`,
+		id, merged.Name, merged.Description, merged.Repository, merged.DefaultDeployTargetID,
+	)
+	return scanProject(row)
+}
+
+func (s *Store) DeleteProject(ctx context.Context, id string) error {
+	tag, err := s.pool.Exec(ctx, `DELETE FROM projects WHERE id = $1`, id)
+	if err != nil {
+		return fmt.Errorf("delete project: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return board.ErrNotFound
+	}
+	return nil
+}
+
+func (s *Store) AddProjectVariableName(ctx context.Context, projectID, name string) (board.Project, error) {
+	cur, err := s.GetProject(ctx, projectID)
+	if err != nil {
+		return board.Project{}, err
+	}
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return board.Project{}, board.ErrInvalidInput
+	}
+	exists := false
+	for _, existing := range cur.VariableNames {
+		if existing == name {
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		cur.VariableNames = append(cur.VariableNames, name)
+		sort.Strings(cur.VariableNames)
+	}
+	raw, _ := json.Marshal(cur.VariableNames)
+	row := s.pool.QueryRow(ctx,
+		`UPDATE projects SET variable_names = $2, updated_at = now() WHERE id = $1
+		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, created_at, updated_at`,
+		projectID, raw,
+	)
+	return scanProject(row)
+}
+
+func (s *Store) RemoveProjectVariableName(ctx context.Context, projectID, name string) (board.Project, error) {
+	cur, err := s.GetProject(ctx, projectID)
+	if err != nil {
+		return board.Project{}, err
+	}
+	filtered := make([]string, 0, len(cur.VariableNames))
+	for _, existing := range cur.VariableNames {
+		if existing != name {
+			filtered = append(filtered, existing)
+		}
+	}
+	raw, _ := json.Marshal(filtered)
+	row := s.pool.QueryRow(ctx,
+		`UPDATE projects SET variable_names = $2, updated_at = now() WHERE id = $1
+		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, created_at, updated_at`,
+		projectID, raw,
+	)
+	return scanProject(row)
+}
