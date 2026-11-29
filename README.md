@@ -1,5 +1,12 @@
 # SoFa — Software Factory
 
+![Status: Alpha](https://img.shields.io/badge/status-alpha-amber)
+
+![SoFa — AI Software Factory](./docs/assets/sofa-hero.jpg)
+
+> [!WARNING]
+> **Alpha Software**: SoFa is currently in **Alpha** and under active development. Features, configuration formats, APIs, and database schemas may change rapidly. Review generated code, Draft PRs, and deployment commands carefully before running against production infrastructure.
+
 **SoFa (Software Factory)** is a self-hosted, Kanban-driven AI software factory built in **Go** and **React**, orchestrated by **Temporal**, secured by **OpenBao**, and paired with an interactive **`xterm.js` PTY terminal** running coding agents (`pi` CLI) under explicit human stage control.
 
 > Move a Ticket from **Draft** → **Design** → **Implement** → **Test** → **Deploy** → **Done** on a Trello-style board, assign a dedicated AI profile and Skills to each column, answer the agent live in the embedded terminal, review Draft PRs and coverage badges, and export a consolidated final report.
@@ -31,6 +38,9 @@ flowchart LR
   - Drag Tickets forward, backward (`Test` → `Implement` hands off `test-report.md`), or reopen from `Done` at any time — SoFa never auto-moves a Ticket.
   - Non-preemptive per-column priority queue (`High > Medium > Low`, then FIFO) with configurable concurrency and execution timeout.
   - Permanent read-only **Archive** accessible from any Stage: cancels active runs, cleans up the local Git Workspace, and preserves all Artifacts, Stage Runs, and final reports.
+- **Projects with Repositories & Vault-Backed Variables**
+  - Dedicated **Projects** tab to configure reusable projects combining a local or remote Git **Repository**, project context description, optional default **Deploy Target**, and **Project Variables** stored securely in OpenBao Vault.
+  - Linking a Ticket to a Project automatically inherits its Repository/Deploy Target and injects its Vault variables into AI agents as environment variables (automatically redacted from PTY output and logs).
 - **Reusable Agent Profiles & Local Skill Libraries**
   - Configure named **Agent Profiles** (Anthropic, OpenAI, local **Ollama** with `/api/tags` model discovery, thinking level, optional `Token Budget`, additional system prompt).
   - Register local **Skill Libraries** (e.g., `~/.gemini/config/skills`) — SoFa scans `SKILL.md` frontmatter and lets you enable individual Skills per profile.
@@ -112,8 +122,9 @@ Open **`http://127.0.0.1:8080`** in your browser.
    - Create named profiles (e.g., `Claude-Architect`, `Ollama-Qwen-Dev`), check the Skills and allowed Vault Secrets for each profile, and click the refresh icon to auto-discover local Ollama models.
 3. **Assign Profiles to Columns**
    - In **Settings → Columns**, pick an Agent Profile by name for `Design`, `Implement`, `Test`, `Deploy`, and optionally `Done`, and tune concurrency/timeouts/prompts.
-4. **Configure Deploy Targets**
+4. **Configure Projects & Deploy Targets**
    - In **Settings → Deploy Targets**, register your `ssh`, `lightsail`, `docker-host`, or `custom` targets with their allowed Vault Secrets and confirmation policy.
+   - In the **Projects** tab, set your optional **Repositories Root** (for remote clones), create your Projects (local path or remote Git URL), and add any Vault-backed Project Variables that agents need for testing or deployment.
 
 ### 4. Unsealing After a Docker Restart (`sofa unseal`)
 
