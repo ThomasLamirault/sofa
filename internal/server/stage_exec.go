@@ -298,6 +298,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	env["SOFA_ARTIFACTS_DIR"] = artifactDir
 	env["SOFA_BRANCH"] = ws.Branch
 	env["SOFA_BRIDGE_URL"] = fmt.Sprintf("%s/api/internal/runs/%s/events", s.getBridgeBaseURL(), run.ID)
+	env["SOFA_BUG_TICKET_URL"] = fmt.Sprintf("%s/api/internal/runs/%s/bug-tickets", s.getBridgeBaseURL(), run.ID)
 	env["SOFA_BRIDGE_TOKEN"] = bridgeToken
 
 	deployCleanup := func() {}
@@ -450,7 +451,7 @@ func (s *Server) finalizeArtifactsAndGitOps(ctx context.Context, active *activeS
 func isProtectedEnvName(name string) bool {
 	switch name {
 	case "", "PATH", "HOME", "USER", "SHELL", "TERM", "PWD", "TMPDIR",
-		"PI_CODING_AGENT_DIR", "SOFA_BRIDGE_URL", "SOFA_BRIDGE_TOKEN",
+		"PI_CODING_AGENT_DIR", "SOFA_BRIDGE_URL", "SOFA_BUG_TICKET_URL", "SOFA_BRIDGE_TOKEN",
 		"SOFA_TICKET_ID", "SOFA_STAGE", "SOFA_RUN_ID", "SOFA_ARTIFACTS_DIR",
 		"SOFA_BRANCH", "SOFA_PROJECT_ID", "SOFA_PROJECT_NAME":
 		return true

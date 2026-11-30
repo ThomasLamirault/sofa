@@ -70,9 +70,12 @@ func (a *activeSession) signalTurnDone(st board.ExecutionStatus) {
 	})
 }
 
+const maxBugTicketsPerRun = 10
+
 type bridgeEntry struct {
-	ticketID string
-	token    string
+	ticketID          string
+	token             string
+	bugTicketsCreated int
 }
 
 type terminalManager struct {
@@ -98,6 +101,7 @@ func (s *Server) registerTerminalRoutes() {
 	s.mux.HandleFunc("POST /api/tickets/{id}/rerun", s.handleRerunTicket)
 	s.mux.HandleFunc("GET /api/tickets/{id}/runs", s.handleListTicketRuns)
 	s.mux.HandleFunc("POST /api/internal/runs/{runID}/events", s.handleBridgeEvent)
+	s.mux.HandleFunc("POST /api/internal/runs/{runID}/bug-tickets", s.handleCreateBugTicket)
 	s.mux.HandleFunc("GET /ws/tickets/{id}/terminal", s.handleTerminalWS)
 }
 
@@ -228,6 +232,110 @@ func (s *Server) handleBridgeEvent(w http.ResponseWriter, r *http.Request) {
 		"execution_status": updated.Status,
 	})
 	writeJSON(w, http.StatusOK, updated)
+}
+
+func (s *Server) handleCreateBugTicket(w http.ResponseWriter, r *http.Request) {
+	if s.store == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "store not configured"})
+		return
+	}
+	runID := r.PathValue("runID")
+
+	s.terminals.mu.RLock()
+	entry, ok := s.terminals.bridgeTokens[runID]
+	s.terminals.mu.RUnlock()
+	if !ok {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+
+	gotToken := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if subtle.ConstantTimeCompare([]byte(gotToken), []byte(entry.token)) != 1 {
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+
+	var body struct {
+		Title       string         `json:"title"`
+		Description string         `json:"description"`
+		Priority    board.Priority `json:"priority"`
+		Tags        []string       `json:"tags"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+	title := strings.TrimSpace(body.Title)
+	description := strings.TrimSpace(body.Description)
+	if title == "" || description == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "title and description are required"})
+		return
+	}
+	priority := body.Priority
+	if priority == "" {
+		priority = board.PriorityHigh
+	}
+	if !priority.Valid() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid priority"})
+		return
+	}
+
+	s.terminals.mu.Lock()
+	curEntry, exists := s.terminals.bridgeTokens[runID]
+	if !exists {
+		s.terminals.mu.Unlock()
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+		return
+	}
+	if curEntry.bugTicketsCreated >= maxBugTicketsPerRun {
+		s.terminals.mu.Unlock()
+		writeJSON(w, http.StatusTooManyRequests, map[string]string{"error": "maximum bug tickets per run reached"})
+		return
+	}
+	curEntry.bugTicketsCreated++
+	s.terminals.bridgeTokens[runID] = curEntry
+	s.terminals.mu.Unlock()
+
+	parent, err := s.store.GetTicket(r.Context(), entry.ticketID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if !strings.Contains(description, parent.ID) {
+		description = fmt.Sprintf("%s\n\n---\nFiled automatically by Test agent for ticket %q (%s).", description, parent.Title, parent.ID)
+	}
+
+	tags := append([]string{"bug"}, body.Tags...)
+	created, err := s.store.CreateTicket(r.Context(), board.CreateTicketInput{
+		Title:          title,
+		Description:    description,
+		Priority:       priority,
+		Tags:           tags,
+		ProjectID:      parent.ProjectID,
+		Repository:     parent.Repository,
+		DeployTargetID: parent.DeployTargetID,
+	})
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	moved, err := s.store.MoveTicket(r.Context(), created.ID, board.StageImplement)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+
+	if s.orchestrator != nil {
+		if col, colErr := s.store.GetColumnByID(r.Context(), moved.ColumnID); colErr == nil {
+			_ = s.orchestrator.OnStageMoved(r.Context(), moved, col.TimeoutSeconds)
+		}
+	}
+
+	s.events.publish("ticket.created", created)
+	s.events.publish("ticket.moved", moved)
+	writeJSON(w, http.StatusCreated, moved)
 }
 
 func (s *Server) handleTerminalWS(w http.ResponseWriter, r *http.Request) {

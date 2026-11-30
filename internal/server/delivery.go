@@ -84,7 +84,7 @@ func defaultStagePrompt(stage board.Stage, artifactDir string) string {
 	case board.StageImplement:
 		return fmt.Sprintf("You are executing the Implement stage. Follow the Design specification (and any prior test-report.md if returning from Test), implement the changes cleanly on the ticket branch, review your diff, and write a summary to %s.", artPath(ArtifactImplementation))
 	case board.StageTest:
-		return fmt.Sprintf("You are executing the Test stage. Run automated tests, measure code coverage, verify functional requirements against design.md, write %s, and write structured JSON metrics to %s with fields tests_passed, tests_failed, code_coverage_pct, functional_passed, functional_total.", artPath(ArtifactTestReport), artPath(ArtifactTestMetrics))
+		return fmt.Sprintf("You are executing the Test stage. Run automated tests, measure code coverage, verify functional requirements against design.md, write %s, and write structured JSON metrics to %s with fields tests_passed, tests_failed, code_coverage_pct, functional_passed, functional_total. If you discover bugs or failing requirements, file one dedicated bug Ticket per distinct bug directly into the Implement column using the report_bug_ticket tool (or POST JSON {\"title\",\"description\",\"priority\",\"tags\"} to $SOFA_BUG_TICKET_URL with header Authorization: Bearer $SOFA_BRIDGE_TOKEN), including clear reproduction steps, expected vs actual behavior, and failing test/file paths.", artPath(ArtifactTestReport), artPath(ArtifactTestMetrics))
 	case board.StageDeploy:
 		return fmt.Sprintf("You are executing the Deploy stage. Build the artifact, deploy to the configured Deploy Target, and write %s.", artPath(ArtifactDeployReport))
 	case board.StageDone:
