@@ -90,6 +90,80 @@ describe("TerminalDrawer xterm buffering", () => {
     expect(resizes.length).toBeGreaterThan(0);
   });
 
+  it("reconnects WebSocket automatically when runId changes after a Rerun", async () => {
+    writtenChunks.length = 0;
+    let connectCount = 0;
+    let closeCount = 0;
+
+    Object.defineProperty(window, "matchMedia", {
+      writable: true,
+      value: vi.fn().mockReturnValue({ matches: false }),
+    });
+
+    const transport: TerminalTransport = {
+      connect(_ticketId, onData) {
+        connectCount++;
+        const current = connectCount;
+        queueMicrotask(() => onData(`Session #${current} output\r\n`));
+        return {
+          sendInput() {},
+          resize() {},
+          close() {
+            closeCount++;
+          },
+        };
+      },
+    };
+
+    const ticket: Ticket = {
+      id: "t-rerun",
+      board_id: "b-1",
+      column_id: "c-design",
+      stage: "design",
+      title: "Dark theme",
+      description: "",
+      priority: "high",
+      tags: [],
+      repository: "",
+      execution_status: "ready",
+      column_entered_at: "2026-11-28T10:00:00Z",
+      archived_at: null,
+      created_at: "2026-11-28T10:00:00Z",
+      updated_at: "2026-11-28T10:00:00Z",
+    };
+
+    const { rerender } = render(
+      <TerminalDrawer
+        ticket={ticket}
+        runId="run-old"
+        transport={transport}
+        onRerun={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(writtenChunks.join("")).toContain("Session #1 output");
+    });
+
+    // Simulate a new StageRun starting after Rerun
+    rerender(
+      <TerminalDrawer
+        ticket={{ ...ticket, execution_status: "running" }}
+        runId="run-new"
+        transport={transport}
+        onRerun={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(connectCount).toBe(2);
+      expect(closeCount).toBeGreaterThanOrEqual(1);
+      expect(writtenChunks.join("")).toContain("Session #2 output");
+    });
+  });
+
   it("wsTerminalTransport decodes split multi-byte UTF-8 binary frames and flushes queued resize on open", () => {
     const sent: string[] = [];
     let instance: FakeWS | null = null;

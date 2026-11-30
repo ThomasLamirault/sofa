@@ -212,11 +212,15 @@ function BoardColumn({
             </button>
           </div>
         </div>
-        {column.agent_profile_name && (
+        {column.agent_profile_name ? (
           <p className="truncate rounded bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
             {column.agent_profile_name}
           </p>
-        )}
+        ) : column.stage !== "draft" && column.stage !== "done" ? (
+          <p className="truncate rounded bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-300/80">
+            No Agent Profile assigned
+          </p>
+        ) : null}
       </header>
       <div className="flex flex-1 flex-col gap-2.5">
         {column.tickets.map((ticket) => (
@@ -265,6 +269,7 @@ export default function App({
   const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
   const [selectedRuns, setSelectedRuns] = useState<StageRun[]>([]);
   const [terminalArtifacts, setTerminalArtifacts] = useState<Artifact[]>([]);
+  const [terminalRunId, setTerminalRunId] = useState<string>("");
   const [editTitle, setEditTitle] = useState("");
   const [editDescription, setEditDescription] = useState("");
   const [editPriority, setEditPriority] = useState<Priority>("medium");
@@ -381,9 +386,14 @@ export default function App({
   useEffect(() => {
     if (!terminalTicketId) {
       setTerminalArtifacts([]);
+      setTerminalRunId("");
       return;
     }
     void api.listArtifacts(terminalTicketId).then(setTerminalArtifacts).catch(() => {});
+    void api
+      .listTicketRuns(terminalTicketId)
+      .then((runs) => setTerminalRunId(runs[0]?.id ?? ""))
+      .catch(() => {});
   }, [api, terminalTicketId, board]);
 
   const terminalTicket = useMemo(() => {
@@ -758,6 +768,7 @@ export default function App({
       {view === "board" && terminalTicket && (
         <TerminalDrawer
           ticket={terminalTicket}
+          runId={terminalRunId}
           artifacts={terminalArtifacts}
           transport={terminalTransport}
           onRerun={handleRerunTicket}

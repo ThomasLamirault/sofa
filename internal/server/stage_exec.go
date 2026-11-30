@@ -391,7 +391,11 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	s.terminals.sessions[t.ID] = active
 	s.terminals.mu.Unlock()
 
-	s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusRunning})
+	s.events.publish("ticket.updated", map[string]any{
+		"id":               t.ID,
+		"execution_status": board.StatusRunning,
+		"run_id":           run.ID,
+	})
 
 	go func() {
 		defer deployCleanup()

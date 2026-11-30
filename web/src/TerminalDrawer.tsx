@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
-import { RotateCcw, Send, Terminal as TerminalIcon, X } from "lucide-react";
+import { RefreshCw, RotateCcw, Send, Terminal as TerminalIcon, X } from "lucide-react";
 import type { Artifact, TerminalConnection, TerminalTransport, Ticket } from "./types";
 
 interface TerminalDrawerProps {
   ticket: Ticket;
+  runId?: string;
   artifacts?: Artifact[];
   transport: TerminalTransport;
   onRerun: (ticket: Ticket) => Promise<void>;
@@ -13,6 +14,7 @@ interface TerminalDrawerProps {
 
 export function TerminalDrawer({
   ticket,
+  runId = "",
   artifacts = [],
   transport,
   onRerun,
@@ -26,6 +28,7 @@ export function TerminalDrawer({
   const [xtermReady, setXtermReady] = useState(false);
   const [activeTab, setActiveTab] = useState<string>("terminal");
   const [heightPx, setHeightPx] = useState(288);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   useEffect(() => {
     setActiveTab("terminal");
@@ -120,7 +123,7 @@ export function TerminalDrawer({
       conn.close();
       connRef.current = null;
     };
-  }, [ticket.id, transport]);
+  }, [ticket.id, ticket.stage, runId, reconnectNonce, transport]);
 
   const handleResizeStart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -207,6 +210,15 @@ export function TerminalDrawer({
           </div>
         </div>
         <div className="flex items-center gap-2">
+          <button
+            type="button"
+            title="Reconnect terminal stream"
+            onClick={() => setReconnectNonce((n) => n + 1)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700 hover:text-white"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            Reconnect
+          </button>
           {ticket.stage !== "draft" && (
             <button
               type="button"

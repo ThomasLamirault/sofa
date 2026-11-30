@@ -22,7 +22,7 @@ import (
 const (
 	maxHistoryBytes            = 256 * 1024
 	defaultOllamaContextWindow = 32768
-	defaultOllamaMaxTokens     = 8192
+	defaultOllamaMaxTokens     = 16384
 )
 
 type PiDriverConfig struct {
