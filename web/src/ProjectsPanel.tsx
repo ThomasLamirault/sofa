@@ -1,6 +1,15 @@
 import { useCallback, useEffect, useState } from "react";
-import { FolderKanban, KeyRound, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
-import type { DeployTarget, Project, SofaAPI, VaultStatus } from "./types";
+import { FolderKanban, GitBranch, KeyRound, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
+import type {
+  AgentProfile,
+  DeployTarget,
+  Project,
+  SofaAPI,
+  Stage,
+  TransitionGate,
+  TransitionGateMode,
+  VaultStatus,
+} from "./types";
 
 interface ProjectsPanelProps {
   api: SofaAPI;
@@ -8,6 +17,68 @@ interface ProjectsPanelProps {
   vaultStatus: VaultStatus | null;
   onProjectsChanged: () => Promise<void>;
   onOpenSettings: () => void;
+}
+
+const GATE_BOUNDARIES: { from: Stage; to: Stage; label: string; defaultHint: string }[] = [
+  {
+    from: "design",
+    to: "implement",
+    label: "Design → Implement",
+    defaultHint: "Default: design.md is complete with clear requirements and no blocking open questions",
+  },
+  {
+    from: "implement",
+    to: "test",
+    label: "Implement → Test",
+    defaultHint: "Default: implementation.md exists and addresses the design without unresolved errors",
+  },
+  {
+    from: "test",
+    to: "deploy",
+    label: "Test → Deploy",
+    defaultHint: "Default: all automated tests pass (0 failures) and functional coverage is satisfied",
+  },
+  {
+    from: "deploy",
+    to: "done",
+    label: "Deploy → Done",
+    defaultHint: "Default: deploy-report.md confirms clean deployment with no critical issues",
+  },
+];
+
+const FALLBACK_STAGES: { value: Stage; label: string }[] = [
+  { value: "draft", label: "Draft" },
+  { value: "design", label: "Design" },
+  { value: "implement", label: "Implement" },
+  { value: "test", label: "Test" },
+  { value: "deploy", label: "Deploy" },
+];
+
+function defaultGate(): TransitionGate {
+  return {
+    mode: "human",
+    agent_profile_id: null,
+    fallback_stage: "draft",
+    confidence_threshold: 0.75,
+    criteria: "",
+  };
+}
+
+function buildGateMap(proj: Project): Record<string, TransitionGate> {
+  const out: Record<string, TransitionGate> = {};
+  for (const b of GATE_BOUNDARIES) {
+    const existing = proj.transition_gates?.[b.from];
+    out[b.from] = existing
+      ? {
+          mode: existing.mode || "human",
+          agent_profile_id: existing.agent_profile_id ?? null,
+          fallback_stage: existing.fallback_stage || "draft",
+          confidence_threshold: existing.confidence_threshold || 0.75,
+          criteria: existing.criteria ?? "",
+        }
+      : defaultGate();
+  }
+  return out;
 }
 
 export function ProjectsPanel({
@@ -18,6 +89,7 @@ export function ProjectsPanel({
   onOpenSettings,
 }: ProjectsPanelProps) {
   const [projects, setProjects] = useState<Project[]>([]);
+  const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
   const [repositoriesRoot, setRepositoriesRoot] = useState("");
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,6 +103,9 @@ export function ProjectsPanel({
 
   // Per-project variable draft inputs: projectId -> { name, value }
   const [varDrafts, setVarDrafts] = useState<Record<string, { name: string; value: string }>>({});
+  // Per-project transition gate drafts: projectId -> stage -> TransitionGate
+  const [gateDrafts, setGateDrafts] = useState<Record<string, Record<string, TransitionGate>>>({});
+  const [gatesSavedId, setGatesSavedId] = useState<string | null>(null);
 
   const vaultUnlocked = Boolean(
     vaultStatus?.initialized && !vaultStatus.sealed && vaultStatus.authenticated,
@@ -38,9 +113,21 @@ export function ProjectsPanel({
 
   const loadAll = useCallback(async () => {
     try {
-      const [projs, cfg] = await Promise.all([api.listProjects(), api.getSettings()]);
+      const [projs, cfg, profs] = await Promise.all([
+        api.listProjects(),
+        api.getSettings(),
+        api.listAgentProfiles(),
+      ]);
       setProjects(projs);
       setRepositoriesRoot(cfg.repositories_root ?? "");
+      setAgentProfiles(profs);
+      setGateDrafts((prev) => {
+        const next: Record<string, Record<string, TransitionGate>> = {};
+        for (const p of projs) {
+          next[p.id] = prev[p.id] ?? buildGateMap(p);
+        }
+        return next;
+      });
       setError(null);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load projects");
@@ -125,6 +212,50 @@ export function ProjectsPanel({
       ...prev,
       [projectId]: { ...(prev[projectId] ?? { name: "", value: "" }), ...patch },
     }));
+  };
+
+  const updateGateDraft = (projectId: string, stage: Stage, patch: Partial<TransitionGate>) => {
+    setGateDrafts((prev) => {
+      const projMap = prev[projectId] ?? {};
+      const current = projMap[stage] ?? defaultGate();
+      return {
+        ...prev,
+        [projectId]: {
+          ...projMap,
+          [stage]: { ...current, ...patch },
+        },
+      };
+    });
+  };
+
+  const handleSaveGates = async (proj: Project) => {
+    const draftMap = gateDrafts[proj.id] ?? buildGateMap(proj);
+    const payload: Partial<Record<Stage, TransitionGate>> = {};
+    for (const b of GATE_BOUNDARIES) {
+      const g = draftMap[b.from] ?? defaultGate();
+      if (g.mode === "agent_profile" && !g.agent_profile_id) {
+        setError(`Select an Agent Profile for ${b.label} or switch mode to Human/Laya.`);
+        return;
+      }
+      payload[b.from] = {
+        mode: g.mode,
+        agent_profile_id: g.mode === "agent_profile" ? g.agent_profile_id : null,
+        fallback_stage: g.fallback_stage || "draft",
+        confidence_threshold: Number(g.confidence_threshold) || 0.75,
+        criteria: g.criteria ?? "",
+      };
+    }
+    try {
+      const updated = await api.updateProject(proj.id, { transition_gates: payload });
+      setProjects((prev) => prev.map((p) => (p.id === proj.id ? updated : p)));
+      setGateDrafts((prev) => ({ ...prev, [proj.id]: buildGateMap(updated) }));
+      setGatesSavedId(proj.id);
+      setTimeout(() => setGatesSavedId((cur) => (cur === proj.id ? null : cur)), 2000);
+      setError(null);
+      await onProjectsChanged();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save transition gates");
+    }
   };
 
   const handleSaveVariable = async (e: React.FormEvent, projectId: string) => {
@@ -281,17 +412,18 @@ export function ProjectsPanel({
 
       {projects.length === 0 ? (
         <p className="rounded-xl border border-slate-800 bg-slate-900/50 p-6 text-sm text-slate-400">
-          No projects configured yet. Create a project above to define a Git repository and Vault variables reusable across tickets.
+          No projects configured yet. Create a project above to define a Git repository, Vault variables, and workflow Transition Gates.
         </p>
       ) : (
         <div className="space-y-4">
           {projects.map((proj) => {
             const draft = getDraft(proj.id);
+            const projGates = gateDrafts[proj.id] ?? buildGateMap(proj);
             const deployTarget = deployTargets.find((dt) => dt.id === proj.default_deploy_target_id);
             return (
               <article
                 key={proj.id}
-                className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+                className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4"
               >
                 <div className="flex items-start justify-between gap-3">
                   <div>
@@ -328,6 +460,138 @@ export function ProjectsPanel({
                   </div>
                 </div>
 
+                {/* Transition Gates */}
+                <div className="border-t border-slate-800 pt-3 space-y-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">
+                      <GitBranch className="h-3.5 w-3.5 text-indigo-400" />
+                      Workflow Transition Gates
+                    </span>
+                    <span className="text-[11px] text-slate-500">
+                      Evaluated when a Stage Run reaches ready · Draft → Design stays manual
+                    </span>
+                  </div>
+
+                  <div className="space-y-2">
+                    {GATE_BOUNDARIES.map((b) => {
+                      const g = projGates[b.from] ?? defaultGate();
+                      return (
+                        <div
+                          key={b.from}
+                          className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="w-36 shrink-0 text-xs font-medium text-slate-200">
+                              {b.label}
+                            </span>
+                            <select
+                              aria-label={`${proj.name} ${b.label} mode`}
+                              value={g.mode}
+                              onChange={(e) =>
+                                updateGateDraft(proj.id, b.from, {
+                                  mode: e.target.value as TransitionGateMode,
+                                })
+                              }
+                              className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                            >
+                              <option value="human">Human (Manual)</option>
+                              <option value="laya">Laya (ONNX System 1)</option>
+                              <option value="agent_profile">Agent Profile (LLM)</option>
+                            </select>
+
+                            {g.mode === "agent_profile" && (
+                              <select
+                                aria-label={`${proj.name} ${b.label} agent profile`}
+                                value={g.agent_profile_id ?? ""}
+                                onChange={(e) =>
+                                  updateGateDraft(proj.id, b.from, {
+                                    agent_profile_id: e.target.value || null,
+                                  })
+                                }
+                                className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                              >
+                                <option value="">Select Agent Profile...</option>
+                                {agentProfiles.map((ap) => (
+                                  <option key={ap.id} value={ap.id}>
+                                    {ap.name} ({ap.provider}/{ap.model})
+                                  </option>
+                                ))}
+                              </select>
+                            )}
+
+                            {g.mode !== "human" && (
+                              <>
+                                <label className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                                  Fallback
+                                  <select
+                                    aria-label={`${proj.name} ${b.label} fallback`}
+                                    value={g.fallback_stage}
+                                    onChange={(e) =>
+                                      updateGateDraft(proj.id, b.from, {
+                                        fallback_stage: e.target.value as Stage,
+                                      })
+                                    }
+                                    className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                                  >
+                                    {FALLBACK_STAGES.map((fs) => (
+                                      <option key={fs.value} value={fs.value}>
+                                        {fs.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </label>
+                                <label className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                                  Min confidence
+                                  <input
+                                    aria-label={`${proj.name} ${b.label} confidence`}
+                                    type="number"
+                                    min={0.5}
+                                    max={1}
+                                    step={0.05}
+                                    value={g.confidence_threshold}
+                                    onChange={(e) =>
+                                      updateGateDraft(proj.id, b.from, {
+                                        confidence_threshold: Number(e.target.value),
+                                      })
+                                    }
+                                    className="w-16 rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs font-mono text-white"
+                                  />
+                                </label>
+                              </>
+                            )}
+                          </div>
+
+                          {g.mode !== "human" && (
+                            <input
+                              aria-label={`${proj.name} ${b.label} criteria`}
+                              value={g.criteria}
+                              onChange={(e) =>
+                                updateGateDraft(proj.id, b.from, { criteria: e.target.value })
+                              }
+                              placeholder={b.defaultHint}
+                              className="w-full rounded border border-slate-800 bg-slate-900 px-2.5 py-1 text-xs text-slate-200 placeholder:text-slate-500"
+                            />
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveGates(proj)}
+                      className="rounded-lg bg-indigo-600 px-3 py-1 text-xs font-medium text-white hover:bg-indigo-500"
+                    >
+                      Save Transition Gates
+                    </button>
+                    {gatesSavedId === proj.id && (
+                      <span className="text-xs text-emerald-400">Transition gates saved</span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Project Variables */}
                 <div className="border-t border-slate-800 pt-3 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-300">

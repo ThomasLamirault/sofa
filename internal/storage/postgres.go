@@ -45,7 +45,7 @@ func (s *Store) Close() {
 }
 
 func (s *Store) ResetForTest(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE app_settings, ticket_artifacts, stage_runs, tickets, projects, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
+	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE transition_decisions, app_settings, ticket_artifacts, stage_runs, tickets, projects, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
 		return fmt.Errorf("truncate tables: %w", err)
 	}
 	return s.ensureDefaultBoard(ctx)
@@ -207,7 +207,7 @@ func (s *Store) GetDefaultBoard(ctx context.Context, filter board.BoardFilter) (
 	tRows, err := s.pool.Query(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
 		        t.priority, t.tags, t.project_id, COALESCE(p.name, ''), t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
-		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
+		        t.execution_status, t.gate_needs_review, t.auto_reject_count, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
 		 LEFT JOIN projects p ON p.id = t.project_id
@@ -251,7 +251,7 @@ func scanTicketRow(row pgx.Row) (board.Ticket, error) {
 	err := row.Scan(
 		&t.ID, &t.BoardID, &t.ColumnID, &stageKey, &t.Title, &t.Description,
 		&priority, &tagsRaw, &t.ProjectID, &t.ProjectName, &t.Repository, &t.DeployTargetID, &t.BranchName, &t.PRURL, &metricsRaw,
-		&status, &t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
+		&status, &t.GateNeedsReview, &t.AutoRejectCount, &t.ColumnEnteredAt, &t.ArchivedAt, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return board.Ticket{}, err
@@ -332,7 +332,7 @@ func (s *Store) GetTicket(ctx context.Context, id string) (board.Ticket, error) 
 	row := s.pool.QueryRow(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
 		        t.priority, t.tags, t.project_id, COALESCE(p.name, ''), t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
-		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
+		        t.execution_status, t.gate_needs_review, t.auto_reject_count, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
 		 LEFT JOIN projects p ON p.id = t.project_id
@@ -453,7 +453,8 @@ func (s *Store) MoveTicket(ctx context.Context, id string, targetStage board.Sta
 
 	_, err = s.pool.Exec(ctx,
 		`UPDATE tickets
-		 SET column_id = $2, column_entered_at = now(), execution_status = 'idle', updated_at = now()
+		 SET column_id = $2, column_entered_at = now(), execution_status = 'idle',
+		     gate_needs_review = FALSE, auto_reject_count = 0, updated_at = now()
 		 WHERE id = $1`,
 		id, targetColID,
 	)
@@ -486,7 +487,7 @@ func (s *Store) ListArchivedTickets(ctx context.Context) ([]board.Ticket, error)
 	rows, err := s.pool.Query(ctx,
 		`SELECT t.id, t.board_id, t.column_id, c.stage_key, t.title, t.description,
 		        t.priority, t.tags, t.project_id, COALESCE(p.name, ''), t.repository, t.deploy_target_id, t.branch_name, t.pr_url, t.test_metrics,
-		        t.execution_status, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
+		        t.execution_status, t.gate_needs_review, t.auto_reject_count, t.column_entered_at, t.archived_at, t.created_at, t.updated_at
 		 FROM tickets t
 		 JOIN columns c ON c.id = t.column_id
 		 LEFT JOIN projects p ON p.id = t.project_id

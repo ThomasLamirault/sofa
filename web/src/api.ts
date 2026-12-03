@@ -9,6 +9,7 @@ import type {
   CreateTicketInput,
   DeployTarget,
   DeployTargetInput,
+  GateDecision,
   Project,
   ProjectInput,
   Skill,
@@ -88,6 +89,10 @@ export const httpSofaAPI: SofaAPI = {
 
   listTicketRuns(id: string): Promise<StageRun[]> {
     return requestJSON<StageRun[]>(`/api/tickets/${encodeURIComponent(id)}/runs`);
+  },
+
+  listGateDecisions(ticketId: string): Promise<GateDecision[]> {
+    return requestJSON<GateDecision[]>(`/api/tickets/${encodeURIComponent(ticketId)}/decisions`);
   },
 
   listArtifacts(ticketId: string): Promise<Artifact[]> {

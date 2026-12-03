@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/gate"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
@@ -25,13 +26,14 @@ type StageOrchestrator interface {
 }
 
 type Config struct {
-	Store        *storage.Store
-	Vault        *vault.Client
-	Runner       runner.AgentRunner
-	Workspaces   *workspace.Manager
-	Orchestrator StageOrchestrator
-	DataDir      string
-	StaticFS     fs.FS
+	Store         *storage.Store
+	Vault         *vault.Client
+	Runner        runner.AgentRunner
+	Workspaces    *workspace.Manager
+	Orchestrator  StageOrchestrator
+	GateEvaluator gate.Evaluator
+	DataDir       string
+	StaticFS      fs.FS
 }
 
 type Server struct {
@@ -41,6 +43,7 @@ type Server struct {
 	runner       runner.AgentRunner
 	workspaces   *workspace.Manager
 	orchestrator StageOrchestrator
+	gates        gate.Evaluator
 	scheduler    *orchestrator.PriorityScheduler
 	dataDir      string
 	events       *eventBroker
@@ -56,6 +59,10 @@ func New(cfg Config) *Server {
 	if ws == nil {
 		ws = workspace.NewManager(cfg.DataDir)
 	}
+	gates := cfg.GateEvaluator
+	if gates == nil {
+		gates = gate.NewRouter(nil, gate.NewLLMEvaluator())
+	}
 	s := &Server{
 		mux:          mux,
 		store:        cfg.Store,
@@ -63,6 +70,7 @@ func New(cfg Config) *Server {
 		runner:       cfg.Runner,
 		workspaces:   ws,
 		orchestrator: cfg.Orchestrator,
+		gates:        gates,
 		scheduler:    orchestrator.NewPriorityScheduler(),
 		dataDir:      cfg.DataDir,
 		events:       newEventBroker(),
@@ -80,6 +88,7 @@ func New(cfg Config) *Server {
 	s.registerSkillRoutes()
 	s.registerConfigRoutes()
 	s.registerProjectRoutes()
+	s.registerGateRoutes()
 	s.registerTerminalRoutes()
 	s.registerDeliveryRoutes()
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, _ *http.Request) {

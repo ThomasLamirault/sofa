@@ -32,6 +32,26 @@ func (s Stage) Valid() bool {
 	}
 }
 
+func NextStage(from Stage) (Stage, bool) {
+	switch from {
+	case StageDesign:
+		return StageImplement, true
+	case StageImplement:
+		return StageTest, true
+	case StageTest:
+		return StageDeploy, true
+	case StageDeploy:
+		return StageDone, true
+	default:
+		return "", false
+	}
+}
+
+func IsGateableStage(s Stage) bool {
+	_, ok := NextStage(s)
+	return ok
+}
+
 type Priority string
 
 const (
@@ -308,22 +328,113 @@ type AppSettings struct {
 	RepositoriesRoot string `json:"repositories_root"`
 }
 
+type TransitionGateMode string
+
+const (
+	GateModeHuman        TransitionGateMode = "human"
+	GateModeLaya         TransitionGateMode = "laya"
+	GateModeAgentProfile TransitionGateMode = "agent_profile"
+)
+
+func (m TransitionGateMode) Valid() bool {
+	switch m {
+	case GateModeHuman, GateModeLaya, GateModeAgentProfile:
+		return true
+	default:
+		return false
+	}
+}
+
+type GateVerdict string
+
+const (
+	VerdictAdvance  GateVerdict = "advance"
+	VerdictReject   GateVerdict = "reject"
+	VerdictEscalate GateVerdict = "escalate"
+)
+
+const (
+	DefaultGateConfidenceThreshold = 0.75
+	DefaultMaxAutoRejects          = 3
+)
+
+type TransitionGate struct {
+	Mode                TransitionGateMode `json:"mode"`
+	AgentProfileID      *string            `json:"agent_profile_id,omitempty"`
+	FallbackStage       Stage              `json:"fallback_stage"`
+	ConfidenceThreshold float64            `json:"confidence_threshold"`
+	Criteria            string             `json:"criteria"`
+}
+
+func NormalizeTransitionGates(in map[Stage]TransitionGate) (map[Stage]TransitionGate, error) {
+	out := make(map[Stage]TransitionGate)
+	for st, g := range in {
+		if !IsGateableStage(st) {
+			return nil, ErrInvalidInput
+		}
+		if g.Mode == "" {
+			g.Mode = GateModeHuman
+		}
+		if !g.Mode.Valid() {
+			return nil, ErrInvalidInput
+		}
+		if g.FallbackStage == "" {
+			g.FallbackStage = StageDraft
+		}
+		if !g.FallbackStage.Valid() || g.FallbackStage == StageDone {
+			return nil, ErrInvalidInput
+		}
+		if g.ConfidenceThreshold <= 0 {
+			g.ConfidenceThreshold = DefaultGateConfidenceThreshold
+		}
+		if g.ConfidenceThreshold > 1 {
+			return nil, ErrInvalidInput
+		}
+		g.Criteria = strings.TrimSpace(g.Criteria)
+		if g.Mode != GateModeAgentProfile {
+			g.AgentProfileID = nil
+		} else if g.AgentProfileID == nil || strings.TrimSpace(*g.AgentProfileID) == "" {
+			return nil, ErrInvalidInput
+		} else {
+			trimmed := strings.TrimSpace(*g.AgentProfileID)
+			g.AgentProfileID = &trimmed
+		}
+		out[st] = g
+	}
+	return out, nil
+}
+
+type GateDecision struct {
+	ID         string             `json:"id"`
+	TicketID   string             `json:"ticket_id"`
+	StageRunID *string            `json:"stage_run_id,omitempty"`
+	FromStage  Stage              `json:"from_stage"`
+	ToStage    Stage              `json:"to_stage"`
+	Engine     TransitionGateMode `json:"engine"`
+	Verdict    GateVerdict        `json:"verdict"`
+	Confidence float64            `json:"confidence"`
+	Reason     string             `json:"reason"`
+	CreatedAt  time.Time          `json:"created_at"`
+}
+
 type Project struct {
-	ID                    string    `json:"id"`
-	Name                  string    `json:"name"`
-	Description           string    `json:"description"`
-	Repository            string    `json:"repository"`
-	DefaultDeployTargetID *string   `json:"default_deploy_target_id,omitempty"`
-	VariableNames         []string  `json:"variable_names"`
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	ID                    string                   `json:"id"`
+	Name                  string                   `json:"name"`
+	Description           string                   `json:"description"`
+	Repository            string                   `json:"repository"`
+	DefaultDeployTargetID *string                  `json:"default_deploy_target_id,omitempty"`
+	VariableNames         []string                 `json:"variable_names"`
+	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
+	CreatedAt             time.Time                `json:"created_at"`
+	UpdatedAt             time.Time                `json:"updated_at"`
 }
 
 type ProjectInput struct {
-	Name                  string  `json:"name"`
-	Description           string  `json:"description"`
-	Repository            string  `json:"repository"`
-	DefaultDeployTargetID *string `json:"default_deploy_target_id"`
+	Name                  string                   `json:"name"`
+	Description           string                   `json:"description"`
+	Repository            string                   `json:"repository"`
+	DefaultDeployTargetID *string                  `json:"default_deploy_target_id"`
+	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
 }
 
 func (in *ProjectInput) NormalizeAndValidate() error {
@@ -336,15 +447,21 @@ func (in *ProjectInput) NormalizeAndValidate() error {
 	if in.DefaultDeployTargetID != nil && strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
 		in.DefaultDeployTargetID = nil
 	}
+	normGates, err := NormalizeTransitionGates(in.TransitionGates)
+	if err != nil {
+		return err
+	}
+	in.TransitionGates = normGates
 	return nil
 }
 
 type UpdateProjectInput struct {
-	Name                  *string `json:"name"`
-	Description           *string `json:"description"`
-	Repository            *string `json:"repository"`
-	DefaultDeployTargetID *string `json:"default_deploy_target_id"`
-	ClearDeployTarget     bool    `json:"clear_deploy_target"`
+	Name                  *string                   `json:"name"`
+	Description           *string                   `json:"description"`
+	Repository            *string                   `json:"repository"`
+	DefaultDeployTargetID *string                   `json:"default_deploy_target_id"`
+	ClearDeployTarget     bool                      `json:"clear_deploy_target"`
+	TransitionGates       *map[Stage]TransitionGate `json:"transition_gates"`
 }
 
 func SanitizeEnvName(name string) string {
@@ -415,6 +532,8 @@ type Ticket struct {
 	PRURL           string          `json:"pr_url,omitempty"`
 	TestMetrics     *TestMetrics    `json:"test_metrics,omitempty"`
 	ExecutionStatus ExecutionStatus `json:"execution_status"`
+	GateNeedsReview bool            `json:"gate_needs_review"`
+	AutoRejectCount int             `json:"auto_reject_count"`
 	ColumnEnteredAt time.Time       `json:"column_entered_at"`
 	ArchivedAt      *time.Time      `json:"archived_at,omitempty"`
 	CreatedAt       time.Time       `json:"created_at"`

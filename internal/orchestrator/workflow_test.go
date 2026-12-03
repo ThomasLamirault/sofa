@@ -252,3 +252,81 @@ func TestTicketWorkflowInitialDraftWithImmediateMoveRunsOnce(t *testing.T) {
 		t.Fatalf("expected exactly 1 stage run on SignalWithStart, got %d", runs)
 	}
 }
+
+func TestTicketWorkflowAutomatedTransitionGateAdvanceRejectAndEscalate(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+
+	var mu sync.Mutex
+	var executed []board.Stage
+
+	acts := &orchestrator.Activities{
+		RunStageFn: func(_ context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+			mu.Lock()
+			executed = append(executed, in.Stage)
+			mu.Unlock()
+			return orchestrator.RunStageResult{Status: board.StatusReady, RunID: "run-" + string(in.Stage)}, nil
+		},
+		EvaluateTransitionGateFn: func(_ context.Context, in orchestrator.EvaluateTransitionGateInput) (orchestrator.EvaluateTransitionGateResult, error) {
+			switch in.FromStage {
+			case board.StageDesign:
+				// Auto-advance Design -> Implement
+				return orchestrator.EvaluateTransitionGateResult{
+					Action:             "advance",
+					MovedToStage:       board.StageImplement,
+					NextTimeoutSeconds: 1800,
+				}, nil
+			case board.StageImplement:
+				// Auto-reject Implement -> Draft (must stop running in Draft!)
+				return orchestrator.EvaluateTransitionGateResult{
+					Action:       "reject",
+					MovedToStage: board.StageDraft,
+				}, nil
+			case board.StageTest:
+				// Escalate -> stay in Test waiting for human
+				return orchestrator.EvaluateTransitionGateResult{
+					Action: "escalate",
+				}, nil
+			}
+			return orchestrator.EvaluateTransitionGateResult{Action: "human"}, nil
+		},
+		CleanupWorkspaceFn: func(_ context.Context, _ string) error { return nil },
+	}
+
+	env.RegisterWorkflow(orchestrator.TicketWorkflow)
+	env.RegisterActivity(acts)
+
+	// After Design->Implement->Draft stops in Draft, human manually moves to Test (which escalates and stays in Test)
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalStageMoved, orchestrator.StageMovedSignal{
+			Stage:          board.StageTest,
+			TimeoutSeconds: 1800,
+		})
+	}, 2*time.Second)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalArchiveTicket, orchestrator.ArchiveTicketSignal{})
+	}, 4*time.Second)
+
+	env.ExecuteWorkflow(orchestrator.TicketWorkflow, orchestrator.TicketWorkflowInput{
+		TicketID:       "ticket-gated",
+		InitialStage:   board.StageDesign,
+		TimeoutSeconds: 1800,
+	})
+
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("unexpected workflow error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []board.Stage{board.StageDesign, board.StageImplement, board.StageTest}
+	if len(executed) != len(want) {
+		t.Fatalf("expected stages %v, got %v", want, executed)
+	}
+	for i := range want {
+		if executed[i] != want[i] {
+			t.Fatalf("stage %d mismatch: got %q, want %q", i, executed[i], want[i])
+		}
+	}
+}

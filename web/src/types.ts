@@ -11,6 +11,31 @@ export type ExecutionStatus =
   | "failed"
   | "cancelled";
 
+export type TransitionGateMode = "human" | "laya" | "agent_profile";
+
+export type GateVerdict = "advance" | "reject" | "escalate";
+
+export interface TransitionGate {
+  mode: TransitionGateMode;
+  agent_profile_id?: string | null;
+  fallback_stage: Stage;
+  confidence_threshold: number;
+  criteria: string;
+}
+
+export interface GateDecision {
+  id: string;
+  ticket_id: string;
+  stage_run_id?: string | null;
+  from_stage: Stage;
+  to_stage: Stage;
+  engine: TransitionGateMode;
+  verdict: GateVerdict;
+  confidence: number;
+  reason: string;
+  created_at: string;
+}
+
 export interface TestMetrics {
   tests_passed: number;
   tests_failed: number;
@@ -47,6 +72,8 @@ export interface Ticket {
   pr_url?: string;
   test_metrics?: TestMetrics | null;
   execution_status: ExecutionStatus;
+  gate_needs_review?: boolean;
+  auto_reject_count?: number;
   column_entered_at: string;
   archived_at?: string | null;
   created_at: string;
@@ -201,6 +228,7 @@ export interface Project {
   repository: string;
   default_deploy_target_id?: string | null;
   variable_names: string[];
+  transition_gates?: Partial<Record<Stage, TransitionGate>>;
 }
 
 export interface ProjectInput {
@@ -208,6 +236,7 @@ export interface ProjectInput {
   description: string;
   repository: string;
   default_deploy_target_id?: string;
+  transition_gates?: Partial<Record<Stage, TransitionGate>>;
 }
 
 export interface UpdateProjectInput {
@@ -216,6 +245,7 @@ export interface UpdateProjectInput {
   repository?: string;
   default_deploy_target_id?: string;
   clear_deploy_target?: boolean;
+  transition_gates?: Partial<Record<Stage, TransitionGate>>;
 }
 
 export interface SofaAPI {
@@ -226,6 +256,7 @@ export interface SofaAPI {
   archiveTicket(id: string): Promise<Ticket>;
   rerunTicket(id: string): Promise<StageRun>;
   listTicketRuns(id: string): Promise<StageRun[]>;
+  listGateDecisions(ticketId: string): Promise<GateDecision[]>;
   listArtifacts(ticketId: string): Promise<Artifact[]>;
   getReportMarkdown(ticketId: string): Promise<string>;
   listArchive(): Promise<Ticket[]>;

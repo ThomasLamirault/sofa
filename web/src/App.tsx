@@ -21,6 +21,7 @@ import type {
   Column,
   DeployTarget,
   ExecutionStatus,
+  GateDecision,
   Priority,
   Project,
   SofaAPI,
@@ -141,15 +142,20 @@ function TicketTile({
         </div>
       )}
       <div className="mt-2.5 flex items-center justify-between gap-2">
-        {ticket.execution_status !== "idle" ? (
-          <span
-            className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${STATUS_STYLES[ticket.execution_status]}`}
-          >
-            {ticket.execution_status}
-          </span>
-        ) : (
-          <span />
-        )}
+        <div className="flex flex-wrap items-center gap-1">
+          {ticket.execution_status !== "idle" && (
+            <span
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${STATUS_STYLES[ticket.execution_status]}`}
+            >
+              {ticket.execution_status}
+            </span>
+          )}
+          {ticket.gate_needs_review && (
+            <span className="rounded border border-amber-500/40 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
+              Needs Review
+            </span>
+          )}
+        </div>
         <button
           type="button"
           onClick={(e) => {
@@ -268,6 +274,7 @@ export default function App({
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [selectedArtifacts, setSelectedArtifacts] = useState<Artifact[]>([]);
   const [selectedRuns, setSelectedRuns] = useState<StageRun[]>([]);
+  const [selectedDecisions, setSelectedDecisions] = useState<GateDecision[]>([]);
   const [terminalArtifacts, setTerminalArtifacts] = useState<Artifact[]>([]);
   const [terminalRunId, setTerminalRunId] = useState<string>("");
   const [editTitle, setEditTitle] = useState("");
@@ -379,8 +386,10 @@ export default function App({
     setEditDeployTargetId(ticket.deploy_target_id ?? "");
     setSelectedArtifacts([]);
     setSelectedRuns([]);
+    setSelectedDecisions([]);
     void api.listArtifacts(ticket.id).then(setSelectedArtifacts).catch(() => {});
     void api.listTicketRuns(ticket.id).then(setSelectedRuns).catch(() => {});
+    void api.listGateDecisions(ticket.id).then(setSelectedDecisions).catch(() => {});
   };
 
   useEffect(() => {
@@ -1061,6 +1070,31 @@ export default function App({
                         <span className="font-mono text-slate-400">
                           {run.status} · {run.tokens_in} in / {run.tokens_out} out
                         </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {selectedDecisions.length > 0 && (
+                <div className="space-y-1.5 border-t border-slate-800 pt-3">
+                  <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    Gate Decisions ({selectedDecisions.length})
+                  </h3>
+                  <div className="max-h-32 space-y-1.5 overflow-y-auto text-xs">
+                    {selectedDecisions.map((dec) => (
+                      <div
+                        key={dec.id}
+                        className="rounded bg-slate-950/70 px-2.5 py-1.5 text-slate-300 space-y-0.5"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium uppercase">
+                            {dec.from_stage} → {dec.to_stage}
+                          </span>
+                          <span className="font-mono text-[11px] text-slate-400">
+                            {dec.verdict} · {Math.round(dec.confidence * 100)}% · {dec.engine}
+                          </span>
+                        </div>
+                        {dec.reason && <p className="text-[11px] text-slate-400">{dec.reason}</p>}
                       </div>
                     ))}
                   </div>

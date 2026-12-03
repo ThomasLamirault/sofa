@@ -14,6 +14,7 @@ import (
 	"sync"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/coder/websocket"
 )
@@ -231,6 +232,18 @@ func (s *Server) handleBridgeEvent(w http.ResponseWriter, r *http.Request) {
 		"id":               entry.ticketID,
 		"execution_status": updated.Status,
 	})
+	if s.orchestrator == nil && finished && st == board.StatusReady && active != nil && active.runID == runID && board.IsGateableStage(active.stage) {
+		ticketID := entry.ticketID
+		fromStage := active.stage
+		rID := runID
+		go func() {
+			_, _ = s.EvaluateTransitionGate(context.Background(), orchestrator.EvaluateTransitionGateInput{
+				TicketID:  ticketID,
+				FromStage: fromStage,
+				RunID:     rID,
+			})
+		}()
+	}
 	writeJSON(w, http.StatusOK, updated)
 }
 

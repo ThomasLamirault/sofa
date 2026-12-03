@@ -347,6 +347,13 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		}
 	}
 	fmt.Fprintf(&initialBuilder, "\n%s", t.Description)
+	if decisions, dErr := s.store.ListGateDecisions(ctx, t.ID); dErr == nil && len(decisions) > 0 {
+		latest := decisions[0]
+		if latest.Verdict == board.VerdictReject && latest.ToStage == t.Stage && strings.TrimSpace(latest.Reason) != "" {
+			fmt.Fprintf(&initialBuilder, "\n\n## Transition Gate Rejection Feedback\nThis ticket was bounced back from %s to %s by the %s gate (confidence %.0f%%):\n%s",
+				latest.FromStage, latest.ToStage, latest.Engine, latest.Confidence*100, latest.Reason)
+		}
+	}
 	if handoff := buildStageHandoffContext(t.Stage, latestArtifacts); handoff != "" {
 		fmt.Fprintf(&initialBuilder, "\n\n%s", handoff)
 	}

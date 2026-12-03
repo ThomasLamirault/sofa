@@ -31,6 +31,7 @@ function makeInMemoryAPI(
     discoveredSkills?: Skill[];
     deployTargets?: DeployTarget[];
     artifacts?: Artifact[];
+    decisions?: import("./types").GateDecision[];
   },
 ): {
   api: SofaAPI;
@@ -159,6 +160,9 @@ function makeInMemoryAPI(
     },
     async listTicketRuns(): Promise<StageRun[]> {
       return [];
+    },
+    async listGateDecisions(ticketId: string) {
+      return (opts?.decisions ?? []).filter((d) => d.ticket_id === ticketId);
     },
     async listArtifacts(ticketId: string): Promise<Artifact[]> {
       return artifacts.filter((a) => a.ticket_id === ticketId);
@@ -290,6 +294,7 @@ function makeInMemoryAPI(
       if (input.repository !== undefined) found.repository = input.repository;
       if (input.clear_deploy_target) found.default_deploy_target_id = null;
       else if (input.default_deploy_target_id !== undefined) found.default_deploy_target_id = input.default_deploy_target_id;
+      if (input.transition_gates !== undefined) found.transition_gates = input.transition_gates;
       return { ...found, variable_names: [...found.variable_names] };
     },
     async deleteProject(id) {
@@ -715,6 +720,18 @@ describe("SoFa Kanban Board", () => {
     await user.type(within(projectsPanel).getByLabelText(/variable value/i), "secret-val-123");
     await user.click(within(projectsPanel).getByRole("button", { name: /save variable/i }));
     expect(await within(projectsPanel).findByText("STAGING_API_KEY")).toBeInTheDocument();
+
+    // Configure Laya Transition Gate on Design -> Implement
+    await user.selectOptions(
+      within(projectsPanel).getByLabelText(/sofa app design → implement mode/i),
+      "laya",
+    );
+    await user.selectOptions(
+      within(projectsPanel).getByLabelText(/sofa app design → implement fallback/i),
+      "draft",
+    );
+    await user.click(within(projectsPanel).getByRole("button", { name: /save transition gates/i }));
+    expect(await within(projectsPanel).findByText(/transition gates saved/i)).toBeInTheDocument();
 
     // Return to Board, create a Ticket, and associate it with SoFa App (no separate Repository input on tickets)
     await user.click(screen.getByRole("button", { name: /back to board/i }));

@@ -19,7 +19,7 @@ A slot on a Board bound to a single Stage, holding its operational configuration
 _Avoid_: Lane, list, bucket
 
 **Ticket**:
-A single unit of software work—carrying a title, description, priority, tags, optional Project, and a target Repository—moved manually by the user across Stages.
+A single unit of software work—carrying a title, description, priority, tags, optional Project, and a target Repository—moved across Stages manually by the user or via a Project's configured Transition Gate.
 _Avoid_: Card, issue, task, work item
 
 **Priority**:
@@ -59,8 +59,16 @@ _Avoid_: Token limit, API quota
 ### Projects, Repositories, Artifacts & Delivery
 
 **Project**:
-A named, reusable software context combining a target Repository, description, optional default Deploy Target, and Vault-backed variables injected into AI agents for Tickets linked to that Project.
+A named, reusable software context combining a target Repository, description, optional default Deploy Target, Vault-backed variables, and per-stage Transition Gates for Tickets linked to that Project.
 _Avoid_: App config, workspace config
+
+**Transition Gate**:
+A per-Project rule governing progression across a post-execution Stage boundary (`Design → Implement`, `Implement → Test`, `Test → Deploy`, `Deploy → Done`), evaluated either manually by a human or automatically by a configured decision engine with a confidence threshold and fallback Stage.
+_Avoid_: Auto-move rule, stage router, approval hook
+
+**Gate Decision**:
+A persisted evaluation record produced by a Transition Gate—capturing the engine, verdict (`advance`, `reject`, or `escalate`), calibrated confidence score, reason, and resulting Stage—visible in Ticket history and handed off to the next Stage Run on rejection.
+_Avoid_: Gate log, routing result, AI verdict
 
 **Repository**:
 A Git source codebase (local path or remote URL) referenced by a Project or directly by a Ticket.

@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/ThomasLamirault/SoFa/internal/gate"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
@@ -115,22 +116,39 @@ func runServe() error {
 		stageOrch = orchestrator.NewTemporalOrchestrator(temporalClient)
 	}
 
+	layaScriptPath := os.Getenv("SOFA_LAYA_WORKER_PATH")
+	if layaScriptPath == "" {
+		if abs, err := filepath.Abs("tools/laya-gate/index.mjs"); err == nil {
+			if _, statErr := os.Stat(abs); statErr == nil {
+				layaScriptPath = abs
+			}
+		}
+	}
+	layaEval := gate.NewLayaEvaluator(gate.LayaConfig{
+		NodeBinary: os.Getenv("SOFA_NODE_BIN"),
+		ScriptPath: layaScriptPath,
+	})
+	defer layaEval.Close()
+	gateRouter := gate.NewRouter(layaEval, gate.NewLLMEvaluator())
+
 	srv := server.New(server.Config{
-		Store:        store,
-		Vault:        vaultClient,
-		Runner:       piDriver,
-		Workspaces:   wsMgr,
-		Orchestrator: stageOrch,
-		DataDir:      wsMgr.DataDir(),
-		StaticFS:     staticFS,
+		Store:         store,
+		Vault:         vaultClient,
+		Runner:        piDriver,
+		Workspaces:    wsMgr,
+		Orchestrator:  stageOrch,
+		GateEvaluator: gateRouter,
+		DataDir:       wsMgr.DataDir(),
+		StaticFS:      staticFS,
 	})
 	srv.SetBridgeBaseURL("http://127.0.0.1" + addr)
 
 	var temporalWorker worker.Worker
 	if temporalClient != nil {
 		temporalWorker = orchestrator.NewWorker(temporalClient, &orchestrator.Activities{
-			RunStageFn:         srv.ExecuteStageRun,
-			CleanupWorkspaceFn: func(_ context.Context, ticketID string) error { return wsMgr.CleanupWorkspace(ticketID) },
+			RunStageFn:               srv.ExecuteStageRun,
+			EvaluateTransitionGateFn: srv.EvaluateTransitionGate,
+			CleanupWorkspaceFn:       func(_ context.Context, ticketID string) error { return wsMgr.CleanupWorkspace(ticketID) },
 		})
 		if err := temporalWorker.Start(); err != nil {
 			return fmt.Errorf("start temporal worker: %w", err)

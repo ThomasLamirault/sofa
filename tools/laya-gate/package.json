@@ -1,0 +1,10 @@
+{
+  "name": "sofa-laya-gate",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Lazy-started persistent local ONNX System 1 decision worker for SoFa Transition Gates using @receptron/laya.",
+  "dependencies": {
+    "@receptron/laya": "latest"
+  }
+}

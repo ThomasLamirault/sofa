@@ -47,9 +47,22 @@ type RunStageResult struct {
 	RunID  string
 }
 
+type EvaluateTransitionGateInput struct {
+	TicketID  string
+	FromStage board.Stage
+	RunID     string
+}
+
+type EvaluateTransitionGateResult struct {
+	Action             string      // "human", "advance", "reject", "escalate"
+	MovedToStage       board.Stage // non-empty when the gate moved the ticket
+	NextTimeoutSeconds int
+}
+
 type Activities struct {
-	RunStageFn         func(ctx context.Context, in RunStageInput) (RunStageResult, error)
-	CleanupWorkspaceFn func(ctx context.Context, ticketID string) error
+	RunStageFn               func(ctx context.Context, in RunStageInput) (RunStageResult, error)
+	EvaluateTransitionGateFn func(ctx context.Context, in EvaluateTransitionGateInput) (EvaluateTransitionGateResult, error)
+	CleanupWorkspaceFn       func(ctx context.Context, ticketID string) error
 }
 
 func (a *Activities) RunStage(ctx context.Context, in RunStageInput) (RunStageResult, error) {
@@ -57,6 +70,13 @@ func (a *Activities) RunStage(ctx context.Context, in RunStageInput) (RunStageRe
 		return RunStageResult{Status: board.StatusReady}, nil
 	}
 	return a.RunStageFn(ctx, in)
+}
+
+func (a *Activities) EvaluateTransitionGate(ctx context.Context, in EvaluateTransitionGateInput) (EvaluateTransitionGateResult, error) {
+	if a.EvaluateTransitionGateFn == nil {
+		return EvaluateTransitionGateResult{Action: "human"}, nil
+	}
+	return a.EvaluateTransitionGateFn(ctx, in)
 }
 
 func (a *Activities) CleanupWorkspace(ctx context.Context, ticketID string) error {
@@ -93,6 +113,8 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 	for !archived {
 		var actFuture workflow.Future
 		var actCancel workflow.CancelFunc
+		var gateFuture workflow.Future
+		var gateCancel workflow.CancelFunc
 
 		cancelInFlight := func() {
 			if actCancel != nil && actFuture != nil {
@@ -100,6 +122,12 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 				_ = actFuture.Get(ctx, nil)
 				actFuture = nil
 				actCancel = nil
+			}
+			if gateCancel != nil && gateFuture != nil {
+				gateCancel()
+				_ = gateFuture.Get(ctx, nil)
+				gateFuture = nil
+				gateCancel = nil
 			}
 		}
 
@@ -133,7 +161,7 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 			})
 		}
 
-		// Wait for either the active stage run to finish OR a manual user signal.
+		// Wait for the active stage run, its Transition Gate evaluation, OR a manual user signal.
 		for !archived && !shouldRun {
 			sel := workflow.NewSelector(ctx)
 
@@ -141,9 +169,45 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 				f := actFuture
 				sel.AddFuture(f, func(fut workflow.Future) {
 					var res RunStageResult
-					_ = fut.Get(ctx, &res)
+					runErr := fut.Get(ctx, &res)
 					actFuture = nil
 					actCancel = nil
+
+					// Trigger Transition Gate only when the stage run reached ready (never on failed/cancelled).
+					if runErr == nil && res.Status == board.StatusReady && board.IsGateableStage(currentStage) {
+						gCtx, gCancel := workflow.WithCancel(ctx)
+						gateCancel = gCancel
+						gCtx = workflow.WithActivityOptions(gCtx, workflow.ActivityOptions{
+							StartToCloseTimeout: 2 * time.Minute,
+							WaitForCancellation: true,
+							RetryPolicy: &temporal.RetryPolicy{
+								InitialInterval: time.Second,
+								MaximumAttempts: 2,
+							},
+						})
+						gateFuture = workflow.ExecuteActivity(gCtx, acts.EvaluateTransitionGate, EvaluateTransitionGateInput{
+							TicketID:  in.TicketID,
+							FromStage: currentStage,
+							RunID:     res.RunID,
+						})
+					}
+				})
+			}
+
+			if gateFuture != nil {
+				gf := gateFuture
+				sel.AddFuture(gf, func(fut workflow.Future) {
+					var gateRes EvaluateTransitionGateResult
+					err := fut.Get(ctx, &gateRes)
+					gateFuture = nil
+					gateCancel = nil
+					if err == nil && gateRes.MovedToStage != "" && gateRes.MovedToStage != currentStage {
+						currentStage = gateRes.MovedToStage
+						if gateRes.NextTimeoutSeconds >= 30 {
+							timeoutSec = gateRes.NextTimeoutSeconds
+						}
+						shouldRun = currentStage != board.StageDraft
+					}
 				})
 			}
 

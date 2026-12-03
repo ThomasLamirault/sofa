@@ -10,6 +10,7 @@
 web/node_modules/
 web/dist/
 web/.vite/
+tools/laya-gate/node_modules/
 *.tsbuildinfo
 
 # Local runtime state & secrets
