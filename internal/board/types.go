@@ -211,6 +211,7 @@ type AgentProfile struct {
 	SystemPrompt     string    `json:"system_prompt"`
 	SelectedSkills   []string  `json:"selected_skills"`
 	AllowedSecrets   []string  `json:"allowed_secrets"`
+	DeployTargetID   *string   `json:"deploy_target_id,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
@@ -227,6 +228,7 @@ type AgentProfileInput struct {
 	SystemPrompt     string   `json:"system_prompt"`
 	SelectedSkills   []string `json:"selected_skills"`
 	AllowedSecrets   []string `json:"allowed_secrets"`
+	DeployTargetID   *string  `json:"deploy_target_id"`
 }
 
 func (in *AgentProfileInput) NormalizeAndValidate() error {
@@ -242,21 +244,31 @@ func (in *AgentProfileInput) NormalizeAndValidate() error {
 	}
 	in.SelectedSkills = normalizeTags(in.SelectedSkills)
 	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
+	if in.DeployTargetID != nil {
+		trimmed := strings.TrimSpace(*in.DeployTargetID)
+		if trimmed == "" {
+			in.DeployTargetID = nil
+		} else {
+			in.DeployTargetID = &trimmed
+		}
+	}
 	return nil
 }
 
 type UpdateAgentProfileInput struct {
-	Name             *string   `json:"name"`
-	RunnerType       *string   `json:"runner_type"`
-	Provider         *string   `json:"provider"`
-	Model            *string   `json:"model"`
-	BaseURL          *string   `json:"base_url"`
-	APIKeySecretName *string   `json:"api_key_secret_name"`
-	ThinkingLevel    *string   `json:"thinking_level"`
-	TokenBudget      *int      `json:"token_budget"`
-	SystemPrompt     *string   `json:"system_prompt"`
-	SelectedSkills   *[]string `json:"selected_skills"`
-	AllowedSecrets   *[]string `json:"allowed_secrets"`
+	Name              *string   `json:"name"`
+	RunnerType        *string   `json:"runner_type"`
+	Provider          *string   `json:"provider"`
+	Model             *string   `json:"model"`
+	BaseURL           *string   `json:"base_url"`
+	APIKeySecretName  *string   `json:"api_key_secret_name"`
+	ThinkingLevel     *string   `json:"thinking_level"`
+	TokenBudget       *int      `json:"token_budget"`
+	SystemPrompt      *string   `json:"system_prompt"`
+	SelectedSkills    *[]string `json:"selected_skills"`
+	AllowedSecrets    *[]string `json:"allowed_secrets"`
+	DeployTargetID    *string   `json:"deploy_target_id"`
+	ClearDeployTarget bool      `json:"clear_deploy_target"`
 }
 
 type DeployTargetType string

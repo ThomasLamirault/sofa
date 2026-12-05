@@ -20,6 +20,7 @@ import type {
   TerminalConnection,
   TerminalTransport,
   Ticket,
+  UpdateAgentProfileInput,
   UpdateColumnInput,
   UpdateProjectInput,
   UpdateTicketInput,
@@ -210,7 +211,7 @@ export const httpSofaAPI: SofaAPI = {
     });
   },
 
-  updateAgentProfile(id: string, input: Partial<AgentProfileInput>): Promise<AgentProfile> {
+  updateAgentProfile(id: string, input: UpdateAgentProfileInput): Promise<AgentProfile> {
     return requestJSON<AgentProfile>(`/api/agent-profiles/${encodeURIComponent(id)}`, {
       method: "PATCH",
       body: JSON.stringify(input),

@@ -19,6 +19,7 @@ import type {
   StageRun,
   TerminalTransport,
   Ticket,
+  UpdateAgentProfileInput,
   UpdateColumnInput,
   UpdateTicketInput,
   VaultStatus,
@@ -229,10 +230,14 @@ function makeInMemoryAPI(
       profiles.push(prof);
       return prof;
     },
-    async updateAgentProfile(id: string, input: Partial<AgentProfileInput>): Promise<AgentProfile> {
+    async updateAgentProfile(id: string, input: UpdateAgentProfileInput): Promise<AgentProfile> {
       const found = profiles.find((p) => p.id === id);
       if (!found) throw new Error("not found");
-      Object.assign(found, input);
+      const { clear_deploy_target, ...rest } = input;
+      Object.assign(found, rest);
+      if (clear_deploy_target) {
+        found.deploy_target_id = null;
+      }
       return { ...found };
     },
     async deleteAgentProfile(id: string): Promise<void> {
@@ -748,5 +753,47 @@ describe("SoFa Kanban Board", () => {
     const draftCol = screen.getByRole("region", { name: "Draft" });
     expect(await within(draftCol).findByText("Add dark theme")).toBeInTheDocument();
     expect(within(draftCol).getByText("SoFa App")).toBeInTheDocument();
+  });
+
+  it("assigns and updates a Deploy Target on an Agent Profile in Settings", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI([], {
+      deployTargets: [
+        {
+          id: "dt-prod",
+          name: "prod-lightsail",
+          target_type: "lightsail",
+          config: { host: "203.0.113.10" },
+          instructions: "Deploy via compose",
+          require_confirmation: true,
+          allowed_secrets: [],
+          default_repository: "",
+        },
+      ],
+    });
+
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    const settings = await screen.findByRole("region", { name: /settings/i });
+
+    await user.type(within(settings).getByLabelText(/profile name/i), "Copilot Deployer");
+    await user.type(within(settings).getByLabelText(/^provider$/i), "github-copilot");
+    await user.type(within(settings).getByLabelText(/^model$/i), "gpt-5-mini");
+    await user.selectOptions(within(settings).getByLabelText(/deploy target/i), "dt-prod");
+    await user.click(within(settings).getByRole("button", { name: /create profile/i }));
+
+    expect(await within(settings).findByText("Copilot Deployer")).toBeInTheDocument();
+    expect(within(settings).getByText(/deploy:\s*prod-lightsail/i)).toBeInTheDocument();
+
+    // Edit profile and clear Deploy Target
+    await user.click(within(settings).getByRole("button", { name: /edit profile copilot deployer/i }));
+    expect(within(settings).getByLabelText(/deploy target/i)).toHaveValue("dt-prod");
+    await user.selectOptions(within(settings).getByLabelText(/deploy target/i), "");
+    await user.click(within(settings).getByRole("button", { name: /update profile/i }));
+
+    expect(await within(settings).findByText("Copilot Deployer")).toBeInTheDocument();
+    expect(within(settings).queryByText(/deploy:\s*prod-lightsail/i)).not.toBeInTheDocument();
   });
 });

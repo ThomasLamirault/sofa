@@ -168,9 +168,13 @@ export interface AgentProfile {
   system_prompt: string;
   selected_skills: string[];
   allowed_secrets: string[];
+  deploy_target_id?: string | null;
 }
 
 export type AgentProfileInput = Omit<AgentProfile, "id">;
+export type UpdateAgentProfileInput = Partial<AgentProfileInput> & {
+  clear_deploy_target?: boolean;
+};
 
 export interface DeployTarget {
   id: string;
@@ -278,7 +282,7 @@ export interface SofaAPI {
 
   listAgentProfiles(): Promise<AgentProfile[]>;
   createAgentProfile(input: AgentProfileInput): Promise<AgentProfile>;
-  updateAgentProfile(id: string, input: Partial<AgentProfileInput>): Promise<AgentProfile>;
+  updateAgentProfile(id: string, input: UpdateAgentProfileInput): Promise<AgentProfile>;
   deleteAgentProfile(id: string): Promise<void>;
 
   listDeployTargets(): Promise<DeployTarget[]>;

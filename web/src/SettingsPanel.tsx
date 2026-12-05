@@ -63,6 +63,7 @@ export function SettingsPanel({
   const [skillFilter, setSkillFilter] = useState("");
   const [customSkillPath, setCustomSkillPath] = useState("");
   const [allowedSecrets, setAllowedSecrets] = useState<string[]>([]);
+  const [profileDeployTargetId, setProfileDeployTargetId] = useState("");
 
   // Deploy Target form
   const [targetName, setTargetName] = useState("");
@@ -185,6 +186,7 @@ export function SettingsPanel({
     setSkillFilter("");
     setCustomSkillPath("");
     setAllowedSecrets([]);
+    setProfileDeployTargetId("");
   };
 
   const handleAddCustomSkillPath = () => {
@@ -213,6 +215,7 @@ export function SettingsPanel({
     setSystemPrompt(p.system_prompt ?? "");
     setSelectedSkills([...p.selected_skills]);
     setAllowedSecrets([...p.allowed_secrets]);
+    setProfileDeployTargetId(p.deploy_target_id ?? "");
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -229,10 +232,14 @@ export function SettingsPanel({
       system_prompt: systemPrompt,
       selected_skills: selectedSkills,
       allowed_secrets: allowedSecrets,
+      deploy_target_id: profileDeployTargetId || null,
     };
     try {
       if (editingProfileId) {
-        await api.updateAgentProfile(editingProfileId, payload);
+        await api.updateAgentProfile(editingProfileId, {
+          ...payload,
+          clear_deploy_target: !profileDeployTargetId,
+        });
       } else {
         await api.createAgentProfile(payload);
       }
@@ -483,6 +490,30 @@ export function SettingsPanel({
             </div>
 
             <div>
+              <label htmlFor="prof-deploy-target" className="block text-xs text-slate-300">
+                Deploy Target (optional)
+              </label>
+              <select
+                id="prof-deploy-target"
+                value={profileDeployTargetId}
+                onChange={(e) => setProfileDeployTargetId(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              >
+                <option value="">None (inherit from Ticket / Project on Deploy)</option>
+                {targets.map((dt) => (
+                  <option key={dt.id} value={dt.id}>
+                    {dt.name} ({dt.target_type})
+                  </option>
+                ))}
+              </select>
+              {targets.length === 0 && (
+                <p className="mt-1 text-[11px] text-slate-500">
+                  No deploy targets configured yet. Create one in the <strong>Deploy Targets</strong> tab first.
+                </p>
+              )}
+            </div>
+
+            <div>
               <label htmlFor="prof-sysprompt" className="block text-xs text-slate-300">Additional System Prompt</label>
               <textarea
                 id="prof-sysprompt"
@@ -656,13 +687,22 @@ export function SettingsPanel({
           </form>
 
           <div className="space-y-2">
-            {profiles.map((p) => (
+            {profiles.map((p) => {
+              const attachedTarget = targets.find((dt) => dt.id === p.deploy_target_id);
+              return (
               <div
                 key={p.id}
                 className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
               >
                 <div className="space-y-1">
-                  <p className="text-sm font-semibold text-white">{p.name}</p>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="text-sm font-semibold text-white">{p.name}</p>
+                    {attachedTarget && (
+                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
+                        Deploy: {attachedTarget.name}
+                      </span>
+                    )}
+                  </div>
                   <p className="text-xs text-slate-400">
                     {p.provider} / {p.model} · {p.selected_skills.length} skills · {p.allowed_secrets.length} secrets
                   </p>
@@ -705,7 +745,8 @@ export function SettingsPanel({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}

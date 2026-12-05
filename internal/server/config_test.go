@@ -2,14 +2,18 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
+	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"github.com/ThomasLamirault/SoFa/internal/vault"
 )
 
@@ -394,5 +398,165 @@ func TestAgentProfilesDeployTargetsAndColumnAssignment(t *testing.T) {
 	code, raw = doJSON(http.MethodGet, "/api/settings", nil)
 	if code != http.StatusOK || !bytes.Contains(raw, []byte(`"repositories_root":"~/Workspaces/WorkspaceDev"`)) {
 		t.Fatalf("GET /api/settings expected repositories_root persisted, got %d: %s", code, raw)
+	}
+}
+
+func TestAgentProfileDeployTargetCRUDAndRuntimeInjection(t *testing.T) {
+	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
+	}
+	ctx := context.Background()
+	store, err := storage.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.ResetForTest(ctx); err != nil {
+		t.Fatalf("reset store: %v", err)
+	}
+
+	binDir := t.TempDir()
+	envDump := filepath.Join(binDir, "env.txt")
+	fakePi := filepath.Join(binDir, "fake-pi")
+	script := `#!/bin/sh
+printf 'TARGET=%s\nTYPE=%s\nARGS=%s\n' "$SOFA_DEPLOY_TARGET" "$SOFA_DEPLOY_TARGET_TYPE" "$*" > "` + envDump + `"
+curl -s -X POST "$SOFA_BRIDGE_URL" \
+  -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"ready","tokens_in":5,"tokens_out":5}' >/dev/null
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := server.New(server.Config{
+		Store:   store,
+		Runner:  runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
+		DataDir: t.TempDir(),
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	srv.SetBridgeBaseURL(ts.URL)
+
+	doJSON := func(method, path string, payload any) (int, []byte) {
+		t.Helper()
+		var body []byte
+		if payload != nil {
+			body, _ = json.Marshal(payload)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.Bytes()
+	}
+
+	// 1. Create a Deploy Target
+	code, raw := doJSON(http.MethodPost, "/api/deploy-targets", map[string]any{
+		"name":         "staging-ssh",
+		"target_type":  "ssh",
+		"config":       map[string]any{"host": "10.0.0.5", "user": "deploy"},
+		"instructions": "Deploy via docker compose up -d",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create deploy target: %d %s", code, raw)
+	}
+	var dt struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &dt)
+
+	// 2. Create Agent Profile referencing that Deploy Target
+	code, raw = doJSON(http.MethodPost, "/api/agent-profiles", map[string]any{
+		"name":             "Deployer-Bot",
+		"provider":         "github-copilot",
+		"model":            "gpt-5-mini",
+		"deploy_target_id": dt.ID,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create agent profile with deploy_target_id: %d %s", code, raw)
+	}
+	var prof struct {
+		ID             string  `json:"id"`
+		DeployTargetID *string `json:"deploy_target_id"`
+	}
+	_ = json.Unmarshal(raw, &prof)
+	if prof.DeployTargetID == nil || *prof.DeployTargetID != dt.ID {
+		t.Fatalf("expected deploy_target_id=%q on profile, got %s", dt.ID, raw)
+	}
+
+	// 3. Assign profile to Deploy column and run a ticket WITHOUT ticket/project deploy_target_id
+	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
+	var b struct {
+		Columns []struct {
+			ID    string `json:"id"`
+			Stage string `json:"stage"`
+		} `json:"columns"`
+	}
+	_ = json.Unmarshal(boardRaw, &b)
+	var deployColID string
+	for _, c := range b.Columns {
+		if c.Stage == "deploy" {
+			deployColID = c.ID
+		}
+	}
+	code, raw = doJSON(http.MethodPatch, "/api/columns/"+deployColID, map[string]any{
+		"agent_profile_id": prof.ID,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("assign profile to deploy column: %d %s", code, raw)
+	}
+
+	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
+		"title": "Deploy using profile target",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create ticket: %d %s", code, raw)
+	}
+	var tk struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &tk)
+
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/move", map[string]any{"stage": "deploy"})
+	if code != http.StatusOK {
+		t.Fatalf("move to deploy: %d %s", code, raw)
+	}
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/rerun", nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("rerun deploy: %d %s", code, raw)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if b, err := os.ReadFile(envDump); err == nil && bytes.Contains(b, []byte("TARGET=staging-ssh")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			b, _ := os.ReadFile(envDump)
+			t.Fatalf("expected profile deploy target env and prompt injected, got:\n%s", string(b))
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	// 4. Clear deploy_target_id via PATCH
+	code, raw = doJSON(http.MethodPatch, "/api/agent-profiles/"+prof.ID, map[string]any{
+		"clear_deploy_target": true,
+	})
+	if code != http.StatusOK {
+		t.Fatalf("clear deploy_target_id: %d %s", code, raw)
+	}
+	var updated struct {
+		DeployTargetID *string `json:"deploy_target_id"`
+	}
+	_ = json.Unmarshal(raw, &updated)
+	if updated.DeployTargetID != nil {
+		t.Fatalf("expected deploy_target_id cleared, got %s", raw)
 	}
 }

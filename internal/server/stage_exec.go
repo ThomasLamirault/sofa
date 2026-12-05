@@ -303,8 +303,19 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 
 	deployCleanup := func() {}
 	var deployPrompt string
-	if t.Stage == board.StageDeploy && effectiveDeployTargetID != nil && *effectiveDeployTargetID != "" {
-		if target, dtErr := s.store.GetDeployTarget(ctx, *effectiveDeployTargetID); dtErr == nil {
+	var runtimeDeployTargetID *string
+	if t.Stage == board.StageDeploy {
+		// Precedence on Deploy: Ticket override > Project default > Agent Profile default.
+		runtimeDeployTargetID = effectiveDeployTargetID
+		if (runtimeDeployTargetID == nil || *runtimeDeployTargetID == "") && profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
+			runtimeDeployTargetID = profile.DeployTargetID
+		}
+	} else if profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
+		// On non-Deploy stages, inject the Deploy Target only when explicitly configured on the Agent Profile.
+		runtimeDeployTargetID = profile.DeployTargetID
+	}
+	if runtimeDeployTargetID != nil && *runtimeDeployTargetID != "" {
+		if target, dtErr := s.store.GetDeployTarget(ctx, *runtimeDeployTargetID); dtErr == nil {
 			var fetcher deploy.SecretFetcher
 			if s.vault != nil {
 				fetcher = s.vault.GetSecret
