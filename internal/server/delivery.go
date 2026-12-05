@@ -86,7 +86,7 @@ func defaultStagePrompt(stage board.Stage, artifactDir string) string {
 	case board.StageTest:
 		return fmt.Sprintf("You are executing the Test stage. Run automated tests, measure code coverage, verify functional requirements against design.md, write %s, and write structured JSON metrics to %s with fields tests_passed, tests_failed, code_coverage_pct, functional_passed, functional_total. If you discover bugs or failing requirements, file one dedicated bug Ticket per distinct bug directly into the Implement column using the report_bug_ticket tool (or POST JSON {\"title\",\"description\",\"priority\",\"tags\"} to $SOFA_BUG_TICKET_URL with header Authorization: Bearer $SOFA_BRIDGE_TOKEN), including clear reproduction steps, expected vs actual behavior, and failing test/file paths.", artPath(ArtifactTestReport), artPath(ArtifactTestMetrics))
 	case board.StageDeploy:
-		return fmt.Sprintf("You are executing the Deploy stage. Build the artifact, deploy to the configured Deploy Target, and write %s.", artPath(ArtifactDeployReport))
+		return fmt.Sprintf("You are executing the Deploy stage. Build the artifact, deploy to the configured Deploy Target, and write %s. NEVER kill, stop, or signal the currently running SoFa server process hosting your session (the server behind $SOFA_BRIDGE_URL); if deploying SoFa itself on the same host, build/install the binary or deploy to a separate port/target and document any manual restart step in deploy-report.md instead of terminating the parent SoFa process.", artPath(ArtifactDeployReport))
 	case board.StageDone:
 		return fmt.Sprintf("You are executing the Done stage. Consolidate design, implementation, test, and deployment artifacts into an executive summary written to %s.", artPath(ArtifactFinalReport))
 	default:
