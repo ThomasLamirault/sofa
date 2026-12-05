@@ -23,37 +23,65 @@ type Skill struct {
 
 func ScanLibrary(lib Library) ([]Skill, error) {
 	libPath := expandHome(lib.Path)
-	entries, err := os.ReadDir(libPath)
+	info, err := os.Stat(libPath)
 	if err != nil {
 		return nil, err
 	}
+	if !info.IsDir() {
+		return nil, os.ErrInvalid
+	}
 
 	var out []Skill
-	for _, entry := range entries {
-		if !entry.IsDir() {
-			continue
-		}
-		dir := filepath.Join(libPath, entry.Name())
-		skillFile := filepath.Join(dir, "SKILL.md")
-		info, err := os.Stat(skillFile)
-		if err != nil || info.IsDir() {
-			continue
-		}
-		name, desc := parseFrontmatter(skillFile)
-		if name == "" {
-			name = entry.Name()
-		}
-		out = append(out, Skill{
-			Name:        name,
-			Description: desc,
-			Path:        dir,
-			LibraryID:   lib.ID,
-		})
-	}
+	seen := map[string]struct{}{}
+	scanDir(lib.ID, libPath, 0, 3, seen, &out)
+
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].Name == out[j].Name {
+			return out[i].Path < out[j].Path
+		}
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+func scanDir(libID, dir string, depth, maxDepth int, seen map[string]struct{}, out *[]Skill) {
+	if depth > maxDepth {
+		return
+	}
+	skillFile := filepath.Join(dir, "SKILL.md")
+	if st, err := os.Stat(skillFile); err == nil && !st.IsDir() {
+		if _, dup := seen[dir]; !dup {
+			seen[dir] = struct{}{}
+			name, desc := parseFrontmatter(skillFile)
+			if name == "" {
+				name = filepath.Base(dir)
+			}
+			*out = append(*out, Skill{
+				Name:        name,
+				Description: desc,
+				Path:        dir,
+				LibraryID:   libID,
+			})
+		}
+		return
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), ".") || entry.Name() == "node_modules" {
+			continue
+		}
+		child := filepath.Join(dir, entry.Name())
+		// Use os.Stat so symlinked skill directories are followed properly.
+		st, err := os.Stat(child)
+		if err != nil || !st.IsDir() {
+			continue
+		}
+		scanDir(libID, child, depth+1, maxDepth, seen, out)
+	}
 }
 
 func parseFrontmatter(path string) (name, description string) {

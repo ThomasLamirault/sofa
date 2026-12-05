@@ -141,9 +141,16 @@ func (d *PiDriver) buildArgs(spec RunSpec) []string {
 	}
 	args = append(args, "--tui-mode", "regular", "--no-skills")
 	for _, sk := range spec.Skills {
-		if strings.TrimSpace(sk) != "" {
-			args = append(args, "--skill", sk)
+		sk = strings.TrimSpace(sk)
+		if sk == "" {
+			continue
 		}
+		if strings.HasPrefix(sk, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				sk = filepath.Join(home, sk[2:])
+			}
+		}
+		args = append(args, "--skill", sk)
 	}
 	if spec.SessionID != "" {
 		args = append(args, "--session-id", spec.SessionID)

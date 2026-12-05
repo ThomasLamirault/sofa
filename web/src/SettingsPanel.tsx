@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { KeyRound, Lock, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { KeyRound, Lock, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react";
 import type {
   AgentProfile,
   Board,
@@ -60,6 +60,8 @@ export function SettingsPanel({
   const [tokenBudget, setTokenBudget] = useState(0);
   const [systemPrompt, setSystemPrompt] = useState("");
   const [selectedSkills, setSelectedSkills] = useState<string[]>([]);
+  const [skillFilter, setSkillFilter] = useState("");
+  const [customSkillPath, setCustomSkillPath] = useState("");
   const [allowedSecrets, setAllowedSecrets] = useState<string[]>([]);
 
   // Deploy Target form
@@ -180,7 +182,23 @@ export function SettingsPanel({
     setTokenBudget(0);
     setSystemPrompt("");
     setSelectedSkills([]);
+    setSkillFilter("");
+    setCustomSkillPath("");
     setAllowedSecrets([]);
+  };
+
+  const handleAddCustomSkillPath = () => {
+    const trimmed = customSkillPath.trim();
+    if (!trimmed) return;
+    setSelectedSkills((cur) => (cur.includes(trimmed) ? cur : [...cur, trimmed]));
+    setCustomSkillPath("");
+  };
+
+  const skillLabel = (skillPath: string) => {
+    const found = skills.find((s) => s.path === skillPath);
+    if (found) return found.name;
+    const parts = skillPath.replace(/\/+$/, "").split("/");
+    return parts[parts.length - 1] || skillPath;
   };
 
   const startEditProfile = (p: AgentProfile) => {
@@ -475,30 +493,127 @@ export function SettingsPanel({
               />
             </div>
 
-            {skills.length > 0 && (
-              <div>
-                <span className="block text-xs font-medium text-slate-300 mb-1">Skills</span>
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                  {skills.map((sk) => (
-                    <label
-                      key={sk.path}
-                      className="flex items-start gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs text-slate-200"
+            <div className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/50 p-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-medium text-slate-200">
+                  Skills for this Agent Profile ({selectedSkills.length} selected)
+                </span>
+                {skills.length > 0 && (
+                  <div className="flex items-center gap-2">
+                    <input
+                      aria-label="Filter skills"
+                      value={skillFilter}
+                      onChange={(e) => setSkillFilter(e.target.value)}
+                      placeholder="Filter skills..."
+                      className="w-40 rounded border border-slate-700 bg-slate-900 px-2 py-0.5 text-xs text-white"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSkills(skills.map((s) => s.path))}
+                      className="text-[11px] text-indigo-300 hover:text-indigo-200"
                     >
-                      <input
-                        type="checkbox"
-                        checked={selectedSkills.includes(sk.path)}
-                        onChange={() => setSelectedSkills((cur) => toggleItem(cur, sk.path))}
-                        className="mt-0.5"
-                      />
-                      <span>
-                        <strong>{sk.name}</strong>
-                        {sk.description && <span className="block text-slate-400">{sk.description}</span>}
-                      </span>
-                    </label>
-                  ))}
-                </div>
+                      Select all
+                    </button>
+                    {selectedSkills.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedSkills([])}
+                        className="text-[11px] text-slate-400 hover:text-slate-200"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
-            )}
+
+              {skills.length === 0 ? (
+                <p className="text-xs text-slate-400">
+                  No skills discovered from Skill Libraries yet. Add a Skill Library above (e.g.{" "}
+                  <code>~/.gemini/config/skills</code>) to browse &amp; pick skills by role (PM, Dev, SRE), or add a skill directory path directly below.
+                </p>
+              ) : (
+                <div className="grid max-h-56 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2">
+                  {skills
+                    .filter((sk) => {
+                      const q = skillFilter.trim().toLowerCase();
+                      if (!q) return true;
+                      return (
+                        sk.name.toLowerCase().includes(q) ||
+                        sk.description.toLowerCase().includes(q) ||
+                        sk.path.toLowerCase().includes(q)
+                      );
+                    })
+                    .map((sk) => (
+                      <label
+                        key={sk.path}
+                        className={`flex items-start gap-2 rounded-lg border px-3 py-2 text-xs text-slate-200 cursor-pointer ${
+                          selectedSkills.includes(sk.path)
+                            ? "border-indigo-500/60 bg-indigo-950/30"
+                            : "border-slate-800 bg-slate-950/70"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selectedSkills.includes(sk.path)}
+                          onChange={() => setSelectedSkills((cur) => toggleItem(cur, sk.path))}
+                          className="mt-0.5"
+                        />
+                        <span>
+                          <strong>{sk.name}</strong>
+                          {sk.description && <span className="block text-slate-400">{sk.description}</span>}
+                        </span>
+                      </label>
+                    ))}
+                </div>
+              )}
+
+              {selectedSkills.filter((p) => !skills.some((s) => s.path === p)).length > 0 && (
+                <div className="flex flex-wrap gap-1.5 pt-1">
+                  {selectedSkills
+                    .filter((p) => !skills.some((s) => s.path === p))
+                    .map((customPath) => (
+                      <span
+                        key={customPath}
+                        className="inline-flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-0.5 font-mono text-[11px] text-indigo-200"
+                      >
+                        {customPath}
+                        <button
+                          type="button"
+                          aria-label={`Remove skill ${customPath}`}
+                          onClick={() => setSelectedSkills((cur) => cur.filter((x) => x !== customPath))}
+                          className="text-indigo-300 hover:text-rose-300"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </span>
+                    ))}
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <input
+                  aria-label="Custom skill path"
+                  value={customSkillPath}
+                  onChange={(e) => setCustomSkillPath(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      handleAddCustomSkillPath();
+                    }
+                  }}
+                  placeholder="Optional custom skill path (e.g. ~/skills/pm/prd)"
+                  className="flex-1 min-w-[220px] rounded border border-slate-700 bg-slate-900 px-2.5 py-1 text-xs font-mono text-white"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomSkillPath}
+                  className="rounded border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs text-slate-200 hover:border-indigo-400 hover:text-white"
+                >
+                  Add Skill Path
+                </button>
+              </div>
+            </div>
 
             {secrets.length > 0 && (
               <div>
@@ -546,11 +661,24 @@ export function SettingsPanel({
                 key={p.id}
                 className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
               >
-                <div>
+                <div className="space-y-1">
                   <p className="text-sm font-semibold text-white">{p.name}</p>
                   <p className="text-xs text-slate-400">
                     {p.provider} / {p.model} · {p.selected_skills.length} skills · {p.allowed_secrets.length} secrets
                   </p>
+                  {p.selected_skills.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {p.selected_skills.map((skPath) => (
+                        <span
+                          key={skPath}
+                          title={skPath}
+                          className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-[11px] text-indigo-300"
+                        >
+                          {skillLabel(skPath)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <button

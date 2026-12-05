@@ -508,13 +508,16 @@ describe("SoFa Kanban Board", () => {
     await user.click(screen.getByRole("button", { name: /create profile/i }));
     expect(await screen.findByText("Claude-Architect")).toBeInTheDocument();
 
-    // Edit existing Agent Profile
+    // Edit existing Agent Profile: update model & add a custom skill path
     await user.click(screen.getByRole("button", { name: /edit profile claude-architect/i }));
     const modelInput = screen.getByLabelText(/^model$/i);
     await user.clear(modelInput);
     await user.type(modelInput, "claude-opus-4-5");
+    await user.type(screen.getByLabelText(/custom skill path/i), "~/skills/pm/prd");
+    await user.click(screen.getByRole("button", { name: /add skill path/i }));
     await user.click(screen.getByRole("button", { name: /update profile/i }));
     expect(await screen.findByText(/claude-opus-4-5/i)).toBeInTheDocument();
+    expect(screen.getByText("prd")).toBeInTheDocument();
 
     // Columns tab: assign Claude-Architect to Design
     await user.click(screen.getByRole("tab", { name: /columns/i }));
