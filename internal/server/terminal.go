@@ -220,13 +220,15 @@ func (s *Server) handleBridgeEvent(w http.ResponseWriter, r *http.Request) {
 
 	if active != nil && active.runID == runID && finished {
 		s.finalizeArtifactsAndGitOps(r.Context(), active)
-		active.signalTurnDone(st)
 	}
 
 	updated, err := s.store.UpdateStageRun(r.Context(), runID, st, body.TokensIn, body.TokensOut, errMsg, finished)
 	if err != nil {
 		writeStoreError(w, err)
 		return
+	}
+	if active != nil && active.runID == runID && finished {
+		active.signalTurnDone(st)
 	}
 	s.events.publish("ticket.updated", map[string]any{
 		"id":               entry.ticketID,
