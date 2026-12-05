@@ -473,6 +473,8 @@ func providerAPIKeyEnv(provider string) string {
 		return "ANTHROPIC_API_KEY"
 	case "openai":
 		return "OPENAI_API_KEY"
+	case "github-copilot":
+		return "COPILOT_GITHUB_TOKEN"
 	case "google", "gemini":
 		return "GEMINI_API_KEY"
 	case "openrouter":
@@ -481,6 +483,16 @@ func providerAPIKeyEnv(provider string) string {
 		return "MISTRAL_API_KEY"
 	case "groq":
 		return "GROQ_API_KEY"
+	case "deepseek":
+		return "DEEPSEEK_API_KEY"
+	case "zai":
+		return "ZAI_API_KEY"
+	case "kimi":
+		return "KIMI_API_KEY"
+	case "qwen":
+		return "QWEN_TOKEN_PLAN_API_KEY"
+	case "opencode":
+		return "OPENCODE_API_KEY"
 	default:
 		return ""
 	}

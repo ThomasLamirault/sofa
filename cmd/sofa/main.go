@@ -94,11 +94,19 @@ func runServe() error {
 		}
 	}
 
+	authFilePath := os.Getenv("SOFA_PI_AUTH_PATH")
+	if authFilePath == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			authFilePath = filepath.Join(home, ".pi", "agent", "auth.json")
+		}
+	}
+
 	wsMgr := workspace.NewManager(os.Getenv("SOFA_DATA_DIR"))
 	piDriver := runner.NewPiDriver(runner.PiDriverConfig{
-		Binary:      os.Getenv("SOFA_PI_BIN"),
-		BridgePath:  bridgePath,
-		BinCacheDir: filepath.Join(wsMgr.DataDir(), "pi-bin"),
+		Binary:       os.Getenv("SOFA_PI_BIN"),
+		BridgePath:   bridgePath,
+		BinCacheDir:  filepath.Join(wsMgr.DataDir(), "pi-bin"),
+		AuthFilePath: authFilePath,
 	})
 
 	temporalAddr := os.Getenv("SOFA_TEMPORAL_ADDR")

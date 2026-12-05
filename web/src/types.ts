@@ -274,6 +274,7 @@ export interface SofaAPI {
   deleteSkillLibrary(id: string): Promise<void>;
   listSkills(): Promise<Skill[]>;
   discoverOllamaModels(baseUrl?: string): Promise<string[]>;
+  discoverProviderModels?(provider: string, baseUrl?: string): Promise<string[]>;
 
   listAgentProfiles(): Promise<AgentProfile[]>;
   createAgentProfile(input: AgentProfileInput): Promise<AgentProfile>;

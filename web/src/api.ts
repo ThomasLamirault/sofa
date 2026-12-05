@@ -191,6 +191,14 @@ export const httpSofaAPI: SofaAPI = {
     return requestJSON<string[]>(`/api/providers/ollama/models${qs}`);
   },
 
+  discoverProviderModels(provider: string, baseUrl?: string): Promise<string[]> {
+    const p = provider.trim().toLowerCase() || "ollama";
+    if (p === "ollama") {
+      return this.discoverOllamaModels(baseUrl);
+    }
+    return requestJSON<string[]>(`/api/providers/${encodeURIComponent(p)}/models`);
+  },
+
   listAgentProfiles(): Promise<AgentProfile[]> {
     return requestJSON<AgentProfile[]>("/api/agent-profiles");
   },

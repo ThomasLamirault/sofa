@@ -152,15 +152,20 @@ export function SettingsPanel({
     }
   };
 
-  const handleDiscoverOllama = async () => {
+  const handleDiscoverModels = async () => {
     try {
-      const models = await api.discoverOllamaModels(baseUrl || undefined);
+      const targetProvider = provider.trim().toLowerCase() || "ollama";
+      const models =
+        targetProvider === "ollama" || !api.discoverProviderModels
+          ? await api.discoverOllamaModels(baseUrl || undefined)
+          : await api.discoverProviderModels(targetProvider, baseUrl || undefined);
       setOllamaModels(models);
       if (models.length > 0 && !model) {
         setModel(models[0]);
       }
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Ollama discovery failed");
+      setError(err instanceof Error ? err.message : "Model discovery failed");
     }
   };
 
@@ -362,11 +367,20 @@ export function SettingsPanel({
                 <input
                   id="prof-provider"
                   required
+                  list="provider-options-list"
                   value={provider}
                   onChange={(e) => setProvider(e.target.value)}
-                  placeholder="anthropic / ollama / openai"
+                  placeholder="github-copilot / ollama / anthropic / openai"
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
                 />
+                <datalist id="provider-options-list">
+                  <option value="github-copilot" />
+                  <option value="ollama" />
+                  <option value="openai-codex" />
+                  <option value="anthropic" />
+                  <option value="openai" />
+                  <option value="google" />
+                </datalist>
               </div>
               <div>
                 <label htmlFor="prof-model" className="block text-xs text-slate-300">Model</label>
@@ -377,7 +391,7 @@ export function SettingsPanel({
                     list="ollama-models-list"
                     value={model}
                     onChange={(e) => setModel(e.target.value)}
-                    placeholder="claude-sonnet-4-5"
+                    placeholder="claude-sonnet-4.6 / gpt-5.4 / qwen3-long:latest"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
                   />
                   <datalist id="ollama-models-list">
@@ -387,8 +401,8 @@ export function SettingsPanel({
                   </datalist>
                   <button
                     type="button"
-                    title="Discover local Ollama models"
-                    onClick={() => void handleDiscoverOllama()}
+                    title="Discover available models for this provider"
+                    onClick={() => void handleDiscoverModels()}
                     className="rounded-lg border border-slate-700 px-2 text-slate-300 hover:bg-slate-800"
                   >
                     <RefreshCw className="h-4 w-4" />

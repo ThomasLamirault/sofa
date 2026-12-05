@@ -26,15 +26,17 @@ const (
 )
 
 type PiDriverConfig struct {
-	Binary      string
-	BridgePath  string
-	BinCacheDir string
+	Binary       string
+	BridgePath   string
+	BinCacheDir  string
+	AuthFilePath string
 }
 
 type PiDriver struct {
-	binary      string
-	bridgePath  string
-	binCacheDir string
+	binary       string
+	bridgePath   string
+	binCacheDir  string
+	authFilePath string
 }
 
 func NewPiDriver(cfg PiDriverConfig) *PiDriver {
@@ -43,9 +45,10 @@ func NewPiDriver(cfg PiDriverConfig) *PiDriver {
 		bin = "pi"
 	}
 	return &PiDriver{
-		binary:      bin,
-		bridgePath:  strings.TrimSpace(cfg.BridgePath),
-		binCacheDir: strings.TrimSpace(cfg.BinCacheDir),
+		binary:       bin,
+		bridgePath:   strings.TrimSpace(cfg.BridgePath),
+		binCacheDir:  strings.TrimSpace(cfg.BinCacheDir),
+		authFilePath: strings.TrimSpace(cfg.AuthFilePath),
 	}
 }
 
@@ -66,6 +69,14 @@ func (d *PiDriver) Start(ctx context.Context, spec RunSpec) (Session, error) {
 	if d.binCacheDir != "" {
 		if err := os.MkdirAll(d.binCacheDir, 0o755); err == nil {
 			_ = os.Symlink(d.binCacheDir, filepath.Join(agentDir, "bin"))
+		}
+	}
+
+	// Share host pi OAuth credentials (~/.pi/agent/auth.json) so subscriptions
+	// logged in via `pi /login` (e.g. github-copilot, openai-codex) work seamlessly.
+	if d.authFilePath != "" {
+		if st, statErr := os.Stat(d.authFilePath); statErr == nil && !st.IsDir() {
+			_ = os.Symlink(d.authFilePath, filepath.Join(agentDir, "auth.json"))
 		}
 	}
 

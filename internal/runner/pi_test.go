@@ -24,6 +24,11 @@ func TestPiDriverBuildsArgsRedactsSecretsAndStreamsInteractivePTY(t *testing.T) 
 	if err := os.WriteFile(filepath.Join(binCacheDir, "rg"), []byte("cached-rg"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	authFile := filepath.Join(t.TempDir(), "auth.json")
+	if err := os.WriteFile(authFile, []byte(`{"github-copilot":{"type":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	authSeenFile := filepath.Join(binDir, "auth-seen.txt")
 	fakePi := filepath.Join(binDir, "fake-pi")
 	argsFile := filepath.Join(binDir, "captured-args.txt")
 	modelsCopy := filepath.Join(binDir, "captured-models.json")
@@ -32,6 +37,9 @@ func TestPiDriverBuildsArgsRedactsSecretsAndStreamsInteractivePTY(t *testing.T) 
 printf '%s\n' "$@" > "` + argsFile + `"
 if [ -f "$PI_CODING_AGENT_DIR/models.json" ]; then
   cp "$PI_CODING_AGENT_DIR/models.json" "` + modelsCopy + `"
+fi
+if [ -f "$PI_CODING_AGENT_DIR/auth.json" ]; then
+  cp "$PI_CODING_AGENT_DIR/auth.json" "` + authSeenFile + `"
 fi
 if [ -f "$PI_CODING_AGENT_DIR/bin/rg" ]; then
   printf 'cached-fd' > "$PI_CODING_AGENT_DIR/bin/fd"
@@ -51,9 +59,10 @@ printf 'ECHO:%s\n' "$line"
 	_ = os.WriteFile(bridgePath, []byte("// bridge"), 0o644)
 
 	drv := runner.NewPiDriver(runner.PiDriverConfig{
-		Binary:      fakePi,
-		BridgePath:  bridgePath,
-		BinCacheDir: binCacheDir,
+		Binary:       fakePi,
+		BridgePath:   bridgePath,
+		BinCacheDir:  binCacheDir,
+		AuthFilePath: authFile,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -150,12 +159,18 @@ printf 'ECHO:%s\n' "$line"
 		}
 	}
 
-	// Verify shared bin cache survived isolated agentDir cleanup and persisted downloaded tools
+	// Verify shared bin cache and host OAuth auth.json survived isolated agentDir cleanup
 	if _, err := os.Stat(filepath.Join(binCacheDir, "rg")); err != nil {
 		t.Fatalf("expected cached rg binary to persist after session cleanup: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(binCacheDir, "fd")); err != nil {
 		t.Fatalf("expected newly cached fd binary to persist in BinCacheDir: %v", err)
+	}
+	if authSeen, err := os.ReadFile(authSeenFile); err != nil || !strings.Contains(string(authSeen), "github-copilot") {
+		t.Fatalf("expected host auth.json to be exposed inside PI_CODING_AGENT_DIR: err=%v content=%q", err, string(authSeen))
+	}
+	if _, err := os.Stat(authFile); err != nil {
+		t.Fatalf("expected original host auth.json to remain intact after session cleanup: %v", err)
 	}
 
 	// Verify isolated models.json was generated for Ollama provider with realistic contextWindow
