@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
@@ -15,7 +16,6 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/gitops"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
-	"go.temporal.io/sdk/activity"
 )
 
 func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
@@ -60,6 +60,29 @@ func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 // the slot once the turn reaches ready (keeping the PTY session interactive), and cancels
 // cleanly on Temporal cancellation.
 func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+	// Heartbeat continuously across ALL phases (queued behind column MaxConcurrency,
+	// Git workspace preparation, and active PTY execution) so Temporal never times out
+	// queued activities with HEARTBEAT_TIMEOUT and delivers cancellation promptly.
+	var hbPhase atomic.Value
+	hbPhase.Store("queued")
+	recordActivityHeartbeat(ctx, "queued")
+	hbDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				recordActivityHeartbeat(ctx, hbPhase.Load())
+			}
+		}
+	}()
+	defer close(hbDone)
+
 	t, err := s.store.GetTicket(ctx, in.TicketID)
 	if err != nil {
 		return orchestrator.RunStageResult{}, err
@@ -78,13 +101,22 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 	}
 	defer release()
 
+	if ctx.Err() != nil {
+		return orchestrator.RunStageResult{Status: board.StatusCancelled}, ctx.Err()
+	}
+
+	hbPhase.Store("starting")
 	run, active, err := s.startTicketRun(ctx, in.TicketID, in.SessionID)
 	if err != nil {
+		if ctx.Err() != nil {
+			return orchestrator.RunStageResult{Status: board.StatusCancelled}, ctx.Err()
+		}
 		return orchestrator.RunStageResult{Status: board.StatusFailed}, err
 	}
 	if active == nil {
 		return orchestrator.RunStageResult{Status: run.Status, RunID: run.ID}, nil
 	}
+	hbPhase.Store(run.ID)
 
 	timeoutLimit := time.Duration(in.TimeoutSeconds) * time.Second
 	if timeoutLimit < 30*time.Second {
@@ -101,7 +133,6 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 
 	var activeElapsed time.Duration
 	lastTick := time.Now()
-	heartbeatTicks := 0
 
 	ticker := time.NewTicker(1 * time.Second)
 	defer ticker.Stop()
@@ -127,10 +158,6 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 		case now := <-ticker.C:
 			dt := now.Sub(lastTick)
 			lastTick = now
-			heartbeatTicks++
-			if heartbeatTicks%3 == 0 {
-				activity.RecordHeartbeat(ctx, run.ID)
-			}
 			// Pause active-execution timeout countdown while waiting for human input (ADR-0003).
 			if !active.isWaitingInput() {
 				activeElapsed += dt

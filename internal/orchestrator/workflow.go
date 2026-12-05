@@ -107,7 +107,7 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 	}
 	heartbeatSec := in.HeartbeatSeconds
 	if heartbeatSec < 1 {
-		heartbeatSec = 10
+		heartbeatSec = 20
 	}
 
 	var acts *Activities
