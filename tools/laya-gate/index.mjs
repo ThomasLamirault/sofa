@@ -16,11 +16,13 @@ async function getLaya() {
   if (!Laya || typeof Laya.load !== "function") {
     throw new Error("@receptron/laya module does not export Laya.load()");
   }
+  console.error("loading @receptron/laya ONNX model (first run downloads ~1.6 GB)...");
   layaInstance = await Laya.load({
     modelDir: process.env.LAYA_MODEL_DIR || undefined,
     cacheDir: process.env.LAYA_CACHE || undefined,
     subfolder: process.env.LAYA_SUBFOLDER || undefined,
   });
+  console.error("model ready");
   return layaInstance;
 }
 

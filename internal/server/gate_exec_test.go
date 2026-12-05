@@ -247,3 +247,94 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("expected latest decision to be anti-loop escalation, got %+v", decisions[0])
 	}
 }
+
+type cancellingGateEvaluator struct {
+	started chan struct{}
+}
+
+func (c *cancellingGateEvaluator) Evaluate(ctx context.Context, _ gate.EvaluationRequest) gate.EvaluationResult {
+	close(c.started)
+	<-ctx.Done()
+	return gate.EvaluationResult{
+		Verdict:    board.VerdictEscalate,
+		Confidence: 0,
+		Reason:     "decision engine \"laya\" error: context canceled — escalated for human review",
+	}
+}
+
+func TestEvaluateTransitionGateCancelledContextDoesNotRecordBogusEscalation(t *testing.T) {
+	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
+	if dsn == "" {
+		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
+	}
+	ctx := context.Background()
+	store, err := storage.Open(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open store: %v", err)
+	}
+	t.Cleanup(func() { store.Close() })
+	if err := store.ResetForTest(ctx); err != nil {
+		t.Fatalf("reset store: %v", err)
+	}
+
+	eval := &cancellingGateEvaluator{started: make(chan struct{})}
+	srv := server.New(server.Config{
+		Store:         store,
+		GateEvaluator: eval,
+		DataDir:       t.TempDir(),
+	})
+
+	proj, err := store.CreateProject(ctx, board.ProjectInput{
+		Name: "Cancel Test",
+		TransitionGates: map[board.Stage]board.TransitionGate{
+			board.StageImplement: {
+				Mode:                board.GateModeLaya,
+				FallbackStage:       board.StageDraft,
+				ConfidenceThreshold: 0.75,
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err := store.CreateTicket(ctx, board.CreateTicketInput{
+		Title:     "Manual move during gate",
+		ProjectID: &proj.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tk, err = store.MoveTicket(ctx, tk.ID, board.StageImplement)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	evalCtx, cancel := context.WithCancel(ctx)
+	go func() {
+		<-eval.started
+		cancel()
+	}()
+
+	_, err = srv.EvaluateTransitionGate(evalCtx, orchestrator.EvaluateTransitionGateInput{
+		TicketID:  tk.ID,
+		FromStage: board.StageImplement,
+	})
+	if err == nil {
+		t.Fatalf("expected context cancellation error from EvaluateTransitionGate")
+	}
+
+	got, err := store.GetTicket(ctx, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.GateNeedsReview {
+		t.Fatalf("cancelled gate must not set GateNeedsReview=true")
+	}
+	decisions, err := store.ListGateDecisions(ctx, tk.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(decisions) != 0 {
+		t.Fatalf("cancelled gate must not persist bogus escalation decision, got %+v", decisions)
+	}
+}

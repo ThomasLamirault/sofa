@@ -8,6 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -15,14 +18,18 @@ import (
 )
 
 // LLMEvaluator evaluates a TransitionGate via a direct read-only structured JSON LLM API call
-// using the selected AgentProfile's provider, model, base URL, and OpenBao API key.
+// using the selected AgentProfile's provider, model, base URL, and OpenBao API key, or via
+// read-only `pi --print --no-tools` for OAuth subscription providers (e.g. github-copilot).
 type LLMEvaluator struct {
-	Client *http.Client
+	Client       *http.Client
+	PiBinary     string
+	AuthFilePath string
 }
 
 func NewLLMEvaluator() *LLMEvaluator {
 	return &LLMEvaluator{
-		Client: &http.Client{Timeout: 60 * time.Second},
+		Client:   &http.Client{Timeout: 60 * time.Second},
+		PiBinary: "pi",
 	}
 }
 
@@ -52,7 +59,9 @@ func (e *LLMEvaluator) Evaluate(ctx context.Context, req EvaluationRequest) (Eva
 
 	var content string
 	provider := strings.ToLower(strings.TrimSpace(req.Profile.Provider))
-	if provider == "anthropic" {
+	if isOAuthPiProvider(provider) && strings.TrimSpace(req.Profile.BaseURL) == "" && strings.TrimSpace(req.APIKey) == "" {
+		content, err = e.callPiPrint(ctx, req.Profile, sysPrompt, userPrompt)
+	} else if provider == "anthropic" {
 		content, err = e.callAnthropic(ctx, client, req.Profile, req.APIKey, sysPrompt, userPrompt)
 	} else {
 		content, err = e.callOpenAICompat(ctx, client, req.Profile, req.APIKey, sysPrompt, userPrompt)
@@ -61,6 +70,63 @@ func (e *LLMEvaluator) Evaluate(ctx context.Context, req EvaluationRequest) (Eva
 		return EvaluationResult{}, err
 	}
 	return parseLLMDecision(content)
+}
+
+func isOAuthPiProvider(provider string) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "github-copilot", "openai-codex", "google-gemini-cli", "google-antigravity":
+		return true
+	default:
+		return false
+	}
+}
+
+func (e *LLMEvaluator) callPiPrint(ctx context.Context, prof *board.AgentProfile, sysPrompt, userPrompt string) (string, error) {
+	piBin := strings.TrimSpace(e.PiBinary)
+	if piBin == "" {
+		piBin = "pi"
+	}
+	agentDir, err := os.MkdirTemp("", "sofa-gate-pi-*")
+	if err != nil {
+		return "", fmt.Errorf("create temp pi dir: %w", err)
+	}
+	defer os.RemoveAll(agentDir)
+
+	if authPath := strings.TrimSpace(e.AuthFilePath); authPath != "" {
+		if st, statErr := os.Stat(authPath); statErr == nil && !st.IsDir() {
+			_ = os.Symlink(authPath, filepath.Join(agentDir, "auth.json"))
+		}
+	}
+
+	args := []string{
+		"--print",
+		"--no-session",
+		"--no-tools",
+		"--no-extensions",
+		"--no-mcp",
+		"--mode", "text",
+		"--provider", prof.Provider,
+		"--model", prof.Model,
+		"--system-prompt", sysPrompt,
+		userPrompt,
+	}
+	cmd := exec.CommandContext(ctx, piBin, args...)
+	cmd.Env = append(os.Environ(), "PI_CODING_AGENT_DIR="+agentDir)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		errDetail := strings.TrimSpace(stderr.String())
+		if errDetail != "" {
+			return "", fmt.Errorf("pi gate evaluation failed (%w): %s", err, errDetail)
+		}
+		return "", fmt.Errorf("pi gate evaluation failed: %w", err)
+	}
+	out := strings.TrimSpace(stdout.String())
+	if out == "" {
+		return "", errors.New("empty pi gate response")
+	}
+	return out, nil
 }
 
 func (e *LLMEvaluator) callAnthropic(ctx context.Context, client *http.Client, prof *board.AgentProfile, apiKey, sysPrompt, userPrompt string) (string, error) {

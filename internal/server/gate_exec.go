@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/gate"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
+	"go.temporal.io/sdk/activity"
 )
 
 func (s *Server) registerGateRoutes() {
@@ -95,6 +97,24 @@ func (s *Server) EvaluateTransitionGate(ctx context.Context, in orchestrator.Eva
 		}
 	}
 
+	// Heartbeat periodically while evaluating (e.g. first-run Laya ONNX model download or slow LLM)
+	// so Temporal delivers cancellation immediately if a human moves/reruns the ticket mid-evaluation.
+	hbDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(2 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				recordActivityHeartbeat(ctx, "evaluating")
+			}
+		}
+	}()
+
 	evalRes := s.gates.Evaluate(ctx, gate.EvaluationRequest{
 		Ticket:    t,
 		FromStage: in.FromStage,
@@ -106,6 +126,18 @@ func (s *Server) EvaluateTransitionGate(ctx context.Context, in orchestrator.Eva
 		Profile:   profile,
 		APIKey:    apiKey,
 	})
+	close(hbDone)
+
+	// If cancelled (e.g. human moved/reran/archived ticket mid-evaluation), abort without recording a bogus decision.
+	if ctx.Err() != nil {
+		return orchestrator.EvaluateTransitionGateResult{Action: "human"}, ctx.Err()
+	}
+	// Re-check current ticket state in case a human moved/archived it while the gate was evaluating.
+	fresh, fErr := s.store.GetTicket(ctx, in.TicketID)
+	if fErr != nil || fresh.ArchivedAt != nil || fresh.Stage != in.FromStage {
+		return orchestrator.EvaluateTransitionGateResult{Action: "human"}, nil
+	}
+	t = fresh
 
 	verdict := evalRes.Verdict
 	reason := evalRes.Reason
@@ -199,4 +231,9 @@ func (s *Server) EvaluateTransitionGate(ctx context.Context, in orchestrator.Eva
 			Action: string(board.VerdictEscalate),
 		}, nil
 	}
+}
+
+func recordActivityHeartbeat(ctx context.Context, details any) {
+	defer func() { _ = recover() }()
+	activity.RecordHeartbeat(ctx, details)
 }

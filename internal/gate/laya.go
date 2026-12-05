@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os/exec"
 	"strings"
 	"sync"
@@ -28,11 +29,14 @@ type LayaEvaluator struct {
 	scriptPath  string
 	idleTimeout time.Duration
 
-	mu        sync.Mutex
-	cmd       *exec.Cmd
-	stdin     io.WriteCloser
-	stdout    *bufio.Scanner
-	idleTimer *time.Timer
+	mu         sync.Mutex
+	cmd        *exec.Cmd
+	stdin      io.WriteCloser
+	stdout     *bufio.Scanner
+	idleTimer  *time.Timer
+	stderrMu   sync.Mutex
+	stderrTail []string
+	stderrDone chan struct{}
 }
 
 func NewLayaEvaluator(cfg LayaConfig) *LayaEvaluator {
@@ -74,7 +78,17 @@ func (l *LayaEvaluator) stopLocked() {
 		_ = l.cmd.Wait()
 		l.cmd = nil
 	}
+	if l.stderrDone != nil {
+		<-l.stderrDone
+		l.stderrDone = nil
+	}
 	l.stdout = nil
+}
+
+func (l *LayaEvaluator) recentStderr() string {
+	l.stderrMu.Lock()
+	defer l.stderrMu.Unlock()
+	return strings.TrimSpace(strings.Join(l.stderrTail, " | "))
 }
 
 func (l *LayaEvaluator) ensureStartedLocked() error {
@@ -94,9 +108,36 @@ func (l *LayaEvaluator) ensureStartedLocked() error {
 	if err != nil {
 		return fmt.Errorf("laya stdout pipe: %w", err)
 	}
+	stderrPipe, err := cmd.StderrPipe()
+	if err != nil {
+		return fmt.Errorf("laya stderr pipe: %w", err)
+	}
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start laya worker: %w", err)
 	}
+
+	l.stderrMu.Lock()
+	l.stderrTail = nil
+	l.stderrMu.Unlock()
+	stderrDone := make(chan struct{})
+	go func() {
+		defer close(stderrDone)
+		sc := bufio.NewScanner(stderrPipe)
+		sc.Buffer(make([]byte, 0, 16*1024), 256*1024)
+		for sc.Scan() {
+			line := strings.TrimSpace(sc.Text())
+			if line == "" {
+				continue
+			}
+			log.Printf("[laya-gate] %s", line)
+			l.stderrMu.Lock()
+			l.stderrTail = append(l.stderrTail, line)
+			if len(l.stderrTail) > 10 {
+				l.stderrTail = l.stderrTail[len(l.stderrTail)-10:]
+			}
+			l.stderrMu.Unlock()
+		}
+	}()
 
 	scanner := bufio.NewScanner(stdoutPipe)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
@@ -104,6 +145,7 @@ func (l *LayaEvaluator) ensureStartedLocked() error {
 	l.cmd = cmd
 	l.stdin = stdin
 	l.stdout = scanner
+	l.stderrDone = stderrDone
 	return nil
 }
 
@@ -162,8 +204,15 @@ func (l *LayaEvaluator) Evaluate(ctx context.Context, req EvaluationRequest) (Ev
 	case r := <-ch:
 		if !r.ok {
 			l.stopLocked()
+			stderrSummary := l.recentStderr()
 			if r.err != nil {
+				if stderrSummary != "" {
+					return EvaluationResult{}, fmt.Errorf("read laya response: %w (%s)", r.err, stderrSummary)
+				}
 				return EvaluationResult{}, fmt.Errorf("read laya response: %w", r.err)
+			}
+			if stderrSummary != "" {
+				return EvaluationResult{}, fmt.Errorf("laya worker exited unexpectedly: %s", stderrSummary)
 			}
 			return EvaluationResult{}, errors.New("laya worker exited unexpectedly")
 		}

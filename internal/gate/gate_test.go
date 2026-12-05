@@ -174,3 +174,92 @@ func TestLLMEvaluatorStructuredDecisionOpenAICompatAndAnthropic(t *testing.T) {
 		t.Fatalf("expected advance 0.95 from Anthropic gate, got %+v", resAnt)
 	}
 }
+
+func TestLayaEvaluatorIncludesStderrOnCrash(t *testing.T) {
+	workerScript := filepath.Join(t.TempDir(), "crashing-laya.mjs")
+	code := `
+console.error("fatal: onnxruntime native binary missing");
+process.exit(1);
+`
+	if err := os.WriteFile(workerScript, []byte(code), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	laya := gate.NewLayaEvaluator(gate.LayaConfig{
+		NodeBinary:  "node",
+		ScriptPath:  workerScript,
+		IdleTimeout: 5 * time.Second,
+	})
+	defer laya.Close()
+
+	_, err := laya.Evaluate(context.Background(), gate.EvaluationRequest{
+		Ticket:    board.Ticket{ID: "t-err", Title: "Crash"},
+		FromStage: board.StageDesign,
+		NextStage: board.StageImplement,
+		Fallback:  board.StageDraft,
+	})
+	if err == nil {
+		t.Fatalf("expected error from crashing laya worker")
+	}
+	if !strings.Contains(err.Error(), "onnxruntime native binary missing") {
+		t.Fatalf("expected stderr detail in error, got: %v", err)
+	}
+}
+
+func TestLLMEvaluatorOAuthProviderViaPiPrint(t *testing.T) {
+	tmpDir := t.TempDir()
+	authFile := filepath.Join(tmpDir, "auth.json")
+	if err := os.WriteFile(authFile, []byte(`{"github-copilot":{"type":"oauth"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	argsDump := filepath.Join(tmpDir, "args.txt")
+	fakePi := filepath.Join(tmpDir, "fake-pi")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "` + argsDump + `"
+if [ ! -f "$PI_CODING_AGENT_DIR/auth.json" ]; then
+  echo "missing auth.json" >&2
+  exit 1
+fi
+printf '{"decision":"advance","confidence":0.92,"reason":"Copilot verified design"}\n'
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	llm := gate.NewLLMEvaluator()
+	llm.PiBinary = fakePi
+	llm.AuthFilePath = authFile
+	router := gate.NewRouter(nil, llm)
+
+	profID := "prof-copilot"
+	res := router.Evaluate(context.Background(), gate.EvaluationRequest{
+		Ticket:    board.Ticket{ID: "t-cp", Title: "Copilot gate"},
+		FromStage: board.StageDesign,
+		NextStage: board.StageImplement,
+		Fallback:  board.StageDraft,
+		Gate: board.TransitionGate{
+			Mode:                board.GateModeAgentProfile,
+			AgentProfileID:      &profID,
+			FallbackStage:       board.StageDraft,
+			ConfidenceThreshold: 0.75,
+		},
+		Profile: &board.AgentProfile{
+			ID:       profID,
+			Provider: "github-copilot",
+			Model:    "gpt-5-mini",
+		},
+	})
+	if res.Verdict != board.VerdictAdvance || res.Confidence != 0.92 || res.Reason != "Copilot verified design" {
+		t.Fatalf("expected advance 0.92 from github-copilot via pi --print, got %+v", res)
+	}
+	rawArgs, err := os.ReadFile(argsDump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	argStr := string(rawArgs)
+	for _, want := range []string{"--print", "--no-session", "--no-tools", "--no-extensions", "--no-mcp", "--provider", "github-copilot", "--model", "gpt-5-mini"} {
+		if !strings.Contains(argStr, want) {
+			t.Fatalf("expected pi args to contain %q, got:\n%s", want, argStr)
+		}
+	}
+}

@@ -330,3 +330,133 @@ func TestTicketWorkflowAutomatedTransitionGateAdvanceRejectAndEscalate(t *testin
 		}
 	}
 }
+
+func TestTicketWorkflowLegacyPreGateWorkflowSkipsTransitionGate(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	// Simulate an existing workflow started on 2026-11-28 (before Transition Gates existed).
+	env.SetStartTime(time.Date(2026, 11, 28, 18, 36, 56, 0, time.UTC))
+
+	var mu sync.Mutex
+	var gateCalls int
+	var executed []board.Stage
+
+	acts := &orchestrator.Activities{
+		RunStageFn: func(_ context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+			mu.Lock()
+			executed = append(executed, in.Stage)
+			mu.Unlock()
+			return orchestrator.RunStageResult{Status: board.StatusReady, RunID: "run-" + string(in.Stage)}, nil
+		},
+		EvaluateTransitionGateFn: func(_ context.Context, _ orchestrator.EvaluateTransitionGateInput) (orchestrator.EvaluateTransitionGateResult, error) {
+			mu.Lock()
+			gateCalls++
+			mu.Unlock()
+			return orchestrator.EvaluateTransitionGateResult{
+				Action:       "advance",
+				MovedToStage: board.StageImplement,
+			}, nil
+		},
+		CleanupWorkspaceFn: func(_ context.Context, _ string) error { return nil },
+	}
+
+	env.RegisterWorkflow(orchestrator.TicketWorkflow)
+	env.RegisterActivity(acts)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalArchiveTicket, orchestrator.ArchiveTicketSignal{})
+	}, 2*time.Second)
+
+	env.ExecuteWorkflow(orchestrator.TicketWorkflow, orchestrator.TicketWorkflowInput{
+		TicketID:       "ticket-legacy",
+		InitialStage:   board.StageDesign,
+		TimeoutSeconds: 1800,
+	})
+
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("unexpected workflow error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if gateCalls != 0 {
+		t.Fatalf("expected legacy pre-gate workflow to skip EvaluateTransitionGate, got %d calls", gateCalls)
+	}
+	if len(executed) != 1 || executed[0] != board.StageDesign {
+		t.Fatalf("expected only Design to execute, got %v", executed)
+	}
+}
+
+func TestTicketWorkflowCancelsInFlightTransitionGateOnManualMove(t *testing.T) {
+	var ts testsuite.WorkflowTestSuite
+	env := ts.NewTestWorkflowEnvironment()
+	env.SetStartTime(time.Date(2026, 12, 5, 19, 5, 34, 0, time.UTC))
+
+	var mu sync.Mutex
+	var gateCancelled bool
+	var ranTest bool
+
+	acts := &orchestrator.Activities{
+		RunStageFn: func(_ context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+			if in.Stage == board.StageTest {
+				mu.Lock()
+				ranTest = true
+				mu.Unlock()
+			}
+			return orchestrator.RunStageResult{Status: board.StatusReady, RunID: "run-" + string(in.Stage)}, nil
+		},
+		EvaluateTransitionGateFn: func(ctx context.Context, in orchestrator.EvaluateTransitionGateInput) (orchestrator.EvaluateTransitionGateResult, error) {
+			if in.FromStage == board.StageImplement {
+				ticker := time.NewTicker(10 * time.Millisecond)
+				defer ticker.Stop()
+				for {
+					select {
+					case <-ctx.Done():
+						mu.Lock()
+						gateCancelled = true
+						mu.Unlock()
+						return orchestrator.EvaluateTransitionGateResult{Action: "human"}, ctx.Err()
+					case <-ticker.C:
+						activity.RecordHeartbeat(ctx, "evaluating")
+					}
+				}
+			}
+			return orchestrator.EvaluateTransitionGateResult{Action: "human"}, nil
+		},
+		CleanupWorkspaceFn: func(_ context.Context, _ string) error { return nil },
+	}
+
+	env.RegisterWorkflow(orchestrator.TicketWorkflow)
+	env.RegisterActivity(acts)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalStageMoved, orchestrator.StageMovedSignal{
+			Stage:          board.StageTest,
+			TimeoutSeconds: 1800,
+		})
+	}, 2*time.Second)
+
+	env.RegisterDelayedCallback(func() {
+		env.SignalWorkflow(orchestrator.SignalArchiveTicket, orchestrator.ArchiveTicketSignal{})
+	}, 5*time.Second)
+
+	env.ExecuteWorkflow(orchestrator.TicketWorkflow, orchestrator.TicketWorkflowInput{
+		TicketID:         "ticket-cancel-gate",
+		InitialStage:     board.StageImplement,
+		TimeoutSeconds:   1800,
+		HeartbeatSeconds: 1,
+	})
+
+	if err := env.GetWorkflowError(); err != nil {
+		t.Fatalf("unexpected workflow error: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if !gateCancelled {
+		t.Fatalf("expected in-flight EvaluateTransitionGate to be cancelled promptly on manual move")
+	}
+	if !ranTest {
+		t.Fatalf("expected Test stage to run after cancelling in-flight gate")
+	}
+}

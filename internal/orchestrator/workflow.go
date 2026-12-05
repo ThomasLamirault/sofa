@@ -17,6 +17,11 @@ const (
 	SignalArchiveTicket = "archive-ticket"
 )
 
+// transitionGatesIntroducedAt marks when EvaluateTransitionGate was added to TicketWorkflow.
+// Workflows started prior to this timestamp have event histories without EvaluateTransitionGate
+// activities, so skipping gate scheduling for them preserves deterministic Temporal replay ([TMPRL1100]).
+var transitionGatesIntroducedAt = time.Date(2026, 12, 3, 0, 0, 0, 0, time.UTC)
+
 type TicketWorkflowInput struct {
 	TicketID         string
 	InitialStage     board.Stage
@@ -106,6 +111,8 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 	}
 
 	var acts *Activities
+	workflowStart := workflow.Now(ctx)
+	legacyPreGateWorkflow := workflowStart.Year() >= 2020 && workflowStart.Before(transitionGatesIntroducedAt)
 	runSeq := 0
 	shouldRun := currentStage != board.StageDraft
 	archived := false
@@ -173,12 +180,14 @@ func TicketWorkflow(ctx workflow.Context, in TicketWorkflowInput) error {
 					actFuture = nil
 					actCancel = nil
 
-					// Trigger Transition Gate only when the stage run reached ready (never on failed/cancelled).
-					if runErr == nil && res.Status == board.StatusReady && board.IsGateableStage(currentStage) {
+					// Trigger Transition Gate only when the stage run reached ready (never on failed/cancelled),
+					// and only for workflows started after Transition Gates were introduced.
+					if !legacyPreGateWorkflow && runErr == nil && res.Status == board.StatusReady && board.IsGateableStage(currentStage) {
 						gCtx, gCancel := workflow.WithCancel(ctx)
 						gateCancel = gCancel
 						gCtx = workflow.WithActivityOptions(gCtx, workflow.ActivityOptions{
-							StartToCloseTimeout: 2 * time.Minute,
+							StartToCloseTimeout: 10 * time.Minute,
+							HeartbeatTimeout:    time.Duration(heartbeatSec) * time.Second,
 							WaitForCancellation: true,
 							RetryPolicy: &temporal.RetryPolicy{
 								InitialInterval: time.Second,

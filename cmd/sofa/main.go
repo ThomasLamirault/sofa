@@ -137,7 +137,12 @@ func runServe() error {
 		ScriptPath: layaScriptPath,
 	})
 	defer layaEval.Close()
-	gateRouter := gate.NewRouter(layaEval, gate.NewLLMEvaluator())
+	llmEval := gate.NewLLMEvaluator()
+	if piBin := os.Getenv("SOFA_PI_BIN"); piBin != "" {
+		llmEval.PiBinary = piBin
+	}
+	llmEval.AuthFilePath = authFilePath
+	gateRouter := gate.NewRouter(layaEval, llmEval)
 
 	srv := server.New(server.Config{
 		Store:         store,
