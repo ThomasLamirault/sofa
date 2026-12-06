@@ -299,9 +299,6 @@ func (s *Store) CreateTicket(ctx context.Context, in board.CreateTicketInput) (b
 		if in.Repository == "" && proj.Repository != "" {
 			in.Repository = proj.Repository
 		}
-		if (in.DeployTargetID == nil || *in.DeployTargetID == "") && proj.DefaultDeployTargetID != nil {
-			in.DeployTargetID = proj.DefaultDeployTargetID
-		}
 	}
 
 	tagsRaw, err := json.Marshal(in.Tags)
