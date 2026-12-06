@@ -18,7 +18,6 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 )
 
 type scriptedGateEvaluator struct {
@@ -39,19 +38,8 @@ func (s *scriptedGateEvaluator) Evaluate(_ context.Context, _ gate.EvaluationReq
 }
 
 func TestProjectTransitionGatesAdvanceRejectAntiLoopCapAndRejectionHandoff(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openTestStore(t)
 
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")
@@ -180,7 +168,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if code != http.StatusAccepted {
 		t.Fatalf("rerun implement: %d", code)
 	}
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(asyncTestTimeout)
 	for {
 		if b, err := os.ReadFile(promptDump); err == nil && strings.Contains(string(b), "Missing error handling") {
 			break
@@ -193,7 +181,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 
 	// Wait briefly for non-temporal async gate eval from rerun (#2) or drive remaining rejects to hit cap=3
-	deadline = time.Now().Add(3 * time.Second)
+	deadline = time.Now().Add(asyncTestTimeout)
 	for {
 		cur, _ := store.GetTicket(ctx, tk.ID)
 		if cur.AutoRejectCount >= 2 {
@@ -263,19 +251,8 @@ func (c *cancellingGateEvaluator) Evaluate(ctx context.Context, _ gate.Evaluatio
 }
 
 func TestEvaluateTransitionGateCancelledContextDoesNotRecordBogusEscalation(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openTestStore(t)
 
 	eval := &cancellingGateEvaluator{started: make(chan struct{})}
 	srv := server.New(server.Config{

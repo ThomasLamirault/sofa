@@ -14,24 +14,12 @@ import (
 
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"github.com/coder/websocket"
 )
 
 func TestTerminalWebSocketStreamingBridgeCallbacksAndRerun(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openTestStore(t)
 
 	// Fake pi script that posts waiting_input to SOFA_BRIDGE_URL, emits >5KB of multi-byte UTF-8
 	// box-drawing chars (crossing 4KB PTY read boundaries), waits for human input, then posts ready.
@@ -201,7 +189,7 @@ printf 'CONFIRMED:%s\n' "$answer"
 	readUntil("CONFIRMED:approved")
 
 	// 5. Verify StageRun tokens and ticket status updated via bridge callback
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(asyncTestTimeout)
 	for {
 		code, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/runs", nil)
 		if code == http.StatusOK && strings.Contains(string(runsRaw), `"tokens_in":1200`) && strings.Contains(string(runsRaw), `"status":"ready"`) {

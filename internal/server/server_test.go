@@ -7,34 +7,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 )
 
 func openTestServer(t *testing.T) *server.Server {
 	t.Helper()
 
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
-
-	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("failed to open test postgres store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("failed to reset test store: %v", err)
-	}
+	store := openTestStore(t)
 
 	return server.New(server.Config{Store: store})
 }
@@ -464,7 +447,7 @@ func TestSSEEventsStreamReceivesTicketMutations(t *testing.T) {
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), asyncTestTimeout)
 	defer cancel()
 
 	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, ts.URL+"/api/events", nil)

@@ -7,38 +7,27 @@ import (
 	"path/filepath"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
 )
 
 func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openTestStore(t)
 
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")
+	holdStarted := filepath.Join(binDir, "hold-started")
 	// First ticket holds the slot for ~3.2s before signalling ready; second ticket waits in queue.
 	script := `#!/bin/sh
 if [ "$SOFA_TICKET_ID" = "$HOLD_TICKET_ID" ]; then
+  touch "$HOLD_STARTED_FILE"
   sleep 3
 fi
 curl -s -X POST "$SOFA_BRIDGE_URL" \
@@ -75,6 +64,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 
 	t.Setenv("HOLD_TICKET_ID", tk1.ID)
+	t.Setenv("HOLD_STARTED_FILE", holdStarted)
 
 	// Start an HTTP test server for bridge callbacks
 	ts := httptest.NewServer(srv)
@@ -96,8 +86,11 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		done1 <- execErr
 	}()
 
-	// Give tk1 a moment to acquire the Design slot
-	time.Sleep(350 * time.Millisecond)
+	// Wait until the first runner has entered the slot-holding section before queuing tk2.
+	waitForTestCondition(t, "first ticket runner to acquire the Design slot", func() bool {
+		_, err := os.Stat(holdStarted)
+		return err == nil
+	})
 
 	// Run tk2 inside a Temporal TestActivityEnvironment and verify it heartbeats WHILE queued!
 	var s2 testsuite.WorkflowTestSuite

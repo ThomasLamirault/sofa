@@ -15,24 +15,11 @@ import (
 
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 )
 
 func TestProjectsVaultVariablesTicketAssociationAndAgentContext(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
-
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openTestStore(t)
 
 	// Create a real local git repository for the Project
 	localRepo := filepath.Join(t.TempDir(), "demo-project")
@@ -248,7 +235,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	_ = json.Unmarshal(runRaw, &runResp)
 
 	// Wait until run reaches ready
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(asyncTestTimeout)
 	for {
 		_, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/runs", nil)
 		if strings.Contains(string(runsRaw), `"status":"ready"`) {
