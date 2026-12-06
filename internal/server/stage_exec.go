@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -60,14 +61,24 @@ func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 // the slot once the turn reaches ready (keeping the PTY session interactive), and cancels
 // cleanly on Temporal cancellation.
 func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageInput) (orchestrator.RunStageResult, error) {
+	return s.executeStageRun(ctx, in, recordActivityHeartbeat)
+}
+
+func (s *Server) executeStageRun(
+	ctx context.Context,
+	in orchestrator.RunStageInput,
+	heartbeat func(context.Context, any),
+) (orchestrator.RunStageResult, error) {
 	// Heartbeat continuously across ALL phases (queued behind column MaxConcurrency,
 	// Git workspace preparation, and active PTY execution) so Temporal never times out
 	// queued activities with HEARTBEAT_TIMEOUT and delivers cancellation promptly.
 	var hbPhase atomic.Value
 	hbPhase.Store("queued")
-	recordActivityHeartbeat(ctx, "queued")
+	heartbeat(ctx, "queued")
 	hbDone := make(chan struct{})
+	hbStopped := make(chan struct{})
 	go func() {
+		defer close(hbStopped)
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		for {
@@ -77,11 +88,28 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				recordActivityHeartbeat(ctx, hbPhase.Load())
+				// If shutdown and a tick become ready together, prefer shutdown. More
+				// importantly, the caller waits for this goroutine before completing
+				// the activity so an in-flight heartbeat cannot race activity teardown.
+				select {
+				case <-hbDone:
+					return
+				case <-ctx.Done():
+					return
+				default:
+					heartbeat(ctx, hbPhase.Load())
+				}
 			}
 		}
 	}()
-	defer close(hbDone)
+	var stopHeartbeatOnce sync.Once
+	stopHeartbeat := func() {
+		stopHeartbeatOnce.Do(func() {
+			close(hbDone)
+			<-hbStopped
+		})
+	}
+	defer stopHeartbeat()
 
 	t, err := s.store.GetTicket(ctx, in.TicketID)
 	if err != nil {
@@ -99,7 +127,10 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 	if err != nil {
 		return orchestrator.RunStageResult{Status: board.StatusCancelled}, err
 	}
-	defer release()
+	defer func() {
+		stopHeartbeat()
+		release()
+	}()
 
 	if ctx.Err() != nil {
 		return orchestrator.RunStageResult{Status: board.StatusCancelled}, ctx.Err()
@@ -111,7 +142,7 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 		if ctx.Err() != nil {
 			return orchestrator.RunStageResult{Status: board.StatusCancelled}, ctx.Err()
 		}
-		return orchestrator.RunStageResult{Status: board.StatusFailed}, err
+		return orchestrator.RunStageResult{Status: board.StatusFailed}, fmt.Errorf("start ticket run: %w", err)
 	}
 	if active == nil {
 		return orchestrator.RunStageResult{Status: run.Status, RunID: run.ID}, nil
@@ -183,7 +214,7 @@ func (s *Server) ExecuteStageRun(ctx context.Context, in orchestrator.RunStageIn
 func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string) (board.StageRun, *activeSession, error) {
 	t, err := s.store.GetTicket(ctx, ticketID)
 	if err != nil {
-		return board.StageRun{}, nil, err
+		return board.StageRun{}, nil, fmt.Errorf("load ticket: %w", err)
 	}
 	if t.ArchivedAt != nil {
 		return board.StageRun{}, nil, board.ErrArchived
@@ -194,14 +225,14 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 
 	col, err := s.store.GetColumnByID(ctx, t.ColumnID)
 	if err != nil {
-		return board.StageRun{}, nil, err
+		return board.StageRun{}, nil, fmt.Errorf("load column: %w", err)
 	}
 
 	var profile board.AgentProfile
 	if col.AgentProfileID != nil {
 		profile, err = s.store.GetAgentProfile(ctx, *col.AgentProfileID)
 		if err != nil {
-			return board.StageRun{}, nil, err
+			return board.StageRun{}, nil, fmt.Errorf("load agent profile: %w", err)
 		}
 	}
 
@@ -212,7 +243,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 	run, err := s.store.CreateStageRun(ctx, t.ID, t.Stage, col.AgentProfileID, sessionID)
 	if err != nil {
-		return board.StageRun{}, nil, err
+		return board.StageRun{}, nil, fmt.Errorf("create stage run: %w", err)
 	}
 
 	env := map[string]string{
@@ -292,14 +323,14 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	ws, err := s.workspaces.PrepareWithRoot(ctx, t.ID, t.Title, effectiveRepo, reposRoot, gitops.GitHubAuthEnv(githubToken))
 	if err != nil {
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
-		return board.StageRun{}, nil, err
+		return board.StageRun{}, nil, fmt.Errorf("prepare workspace: %w", err)
 	}
 	_ = s.store.UpdateTicketDelivery(ctx, t.ID, ws.Branch, "", nil)
 
 	artifactDir, err := s.workspaces.RunArtifactDir(t.ID, run.ID)
 	if err != nil {
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
-		return board.StageRun{}, nil, err
+		return board.StageRun{}, nil, fmt.Errorf("prepare artifact directory: %w", err)
 	}
 
 	latestArtifacts, _ := s.store.LatestArtifactsByKind(ctx, t.ID)
@@ -416,7 +447,7 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	if err != nil {
 		deployCleanup()
 		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
-		return board.StageRun{}, nil, err
+		return board.StageRun{}, nil, fmt.Errorf("start runner: %w", err)
 	}
 
 	active := &activeSession{
