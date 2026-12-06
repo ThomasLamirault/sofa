@@ -429,12 +429,40 @@ type GateDecision struct {
 	CreatedAt  time.Time          `json:"created_at"`
 }
 
+type ProjectDeploymentConfig struct {
+	TargetType          DeployTargetType `json:"target_type"`
+	Config              map[string]any   `json:"config"`
+	Instructions        string           `json:"instructions"`
+	RequireConfirmation *bool            `json:"require_confirmation"`
+	AllowedSecrets      []string         `json:"allowed_secrets"`
+}
+
+func (c *ProjectDeploymentConfig) NormalizeAndValidate() error {
+	if c == nil {
+		return nil
+	}
+	if !c.TargetType.Valid() {
+		return ErrInvalidInput
+	}
+	if c.Config == nil {
+		c.Config = map[string]any{}
+	}
+	c.Instructions = strings.TrimSpace(c.Instructions)
+	c.AllowedSecrets = normalizeTags(c.AllowedSecrets)
+	if c.RequireConfirmation == nil {
+		required := true
+		c.RequireConfirmation = &required
+	}
+	return nil
+}
+
 type Project struct {
 	ID                    string                   `json:"id"`
 	Name                  string                   `json:"name"`
 	Description           string                   `json:"description"`
 	Repository            string                   `json:"repository"`
 	DefaultDeployTargetID *string                  `json:"default_deploy_target_id,omitempty"`
+	DeploymentConfig      *ProjectDeploymentConfig `json:"deployment_config,omitempty"`
 	VariableNames         []string                 `json:"variable_names"`
 	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
 	CreatedAt             time.Time                `json:"created_at"`
@@ -446,6 +474,7 @@ type ProjectInput struct {
 	Description           string                   `json:"description"`
 	Repository            string                   `json:"repository"`
 	DefaultDeployTargetID *string                  `json:"default_deploy_target_id"`
+	DeploymentConfig      *ProjectDeploymentConfig `json:"deployment_config"`
 	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
 }
 
@@ -458,6 +487,9 @@ func (in *ProjectInput) NormalizeAndValidate() error {
 	}
 	if in.DefaultDeployTargetID != nil && strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
 		in.DefaultDeployTargetID = nil
+	}
+	if err := in.DeploymentConfig.NormalizeAndValidate(); err != nil {
+		return err
 	}
 	normGates, err := NormalizeTransitionGates(in.TransitionGates)
 	if err != nil {
@@ -473,6 +505,8 @@ type UpdateProjectInput struct {
 	Repository            *string                   `json:"repository"`
 	DefaultDeployTargetID *string                   `json:"default_deploy_target_id"`
 	ClearDeployTarget     bool                      `json:"clear_deploy_target"`
+	DeploymentConfig      *ProjectDeploymentConfig  `json:"deployment_config"`
+	ClearDeployment       bool                      `json:"clear_deployment"`
 	TransitionGates       *map[Stage]TransitionGate `json:"transition_gates"`
 }
 
