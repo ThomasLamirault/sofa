@@ -1,0 +1,1 @@
+This placeholder keeps the embedded frontend directory present for Go builds and tests. Run `make build-web` to generate the actual frontend assets.
