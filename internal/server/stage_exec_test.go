@@ -13,26 +13,14 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
 )
 
 func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openTestStore(t)
 
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")

@@ -23,6 +23,20 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
+	return openPool(ctx, pool)
+}
+
+// OpenWithPoolConfig opens a store using the supplied pool configuration.
+// This is useful for tests that need an isolated PostgreSQL schema per test.
+func OpenWithPoolConfig(ctx context.Context, config *pgxpool.Config) (*Store, error) {
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		return nil, fmt.Errorf("connect postgres: %w", err)
+	}
+	return openPool(ctx, pool)
+}
+
+func openPool(ctx context.Context, pool *pgxpool.Pool) (*Store, error) {
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)

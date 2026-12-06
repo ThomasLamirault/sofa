@@ -5,38 +5,75 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func openTestServer(t *testing.T) *server.Server {
+var testSchemaSequence atomic.Uint64
+
+func openTestStore(t *testing.T) *storage.Store {
 	t.Helper()
 
 	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
 	if dsn == "" {
 		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
 	}
-
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
+	schema := fmt.Sprintf("sofa_test_%d_%d", os.Getpid(), testSchemaSequence.Add(1))
+
+	admin, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		t.Fatalf("failed to open test postgres store: %v", err)
+		t.Fatalf("connect to test postgres: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
-
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("failed to reset test store: %v", err)
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		_ = admin.Close(ctx)
+		t.Fatalf("create isolated test schema: %v", err)
+	}
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		conn, err := pgx.Connect(cleanupCtx, dsn)
+		if err != nil {
+			t.Errorf("connect to drop test schema %s: %v", schema, err)
+			return
+		}
+		defer conn.Close(cleanupCtx)
+		if _, err := conn.Exec(cleanupCtx, "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop test schema %s: %v", schema, err)
+		}
+	})
+	if err := admin.Close(ctx); err != nil {
+		t.Fatalf("close postgres admin connection: %v", err)
 	}
 
-	return server.New(server.Config{Store: store})
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse test postgres config: %v", err)
+	}
+	poolConfig.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	store, err := storage.OpenWithPoolConfig(ctx, poolConfig)
+	if err != nil {
+		t.Fatalf("open isolated test postgres store: %v", err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+func openTestServer(t *testing.T) *server.Server {
+	t.Helper()
+	return server.New(server.Config{Store: openTestStore(t)})
 }
 
 func TestHealthEndpointReturnsOK(t *testing.T) {
