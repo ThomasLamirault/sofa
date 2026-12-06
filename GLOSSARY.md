@@ -59,7 +59,7 @@ _Avoid_: Token limit, API quota
 ### Projects, Repositories, Artifacts & Delivery
 
 **Project**:
-A named, reusable software context combining a target Repository, description, optional default Deploy Target, Vault-backed variables, and per-stage Transition Gates for Tickets linked to that Project.
+A named, reusable software context combining a target Repository, description, optional Deployment Configuration, Vault-backed variables, and per-stage Transition Gates for Tickets linked to that Project.
 _Avoid_: App config, workspace config
 
 **Transition Gate**:
@@ -86,9 +86,9 @@ _Avoid_: Output file, attachment
 The proportion of requirements defined in a Ticket's design Artifact that are verified by its Test Stage Run.
 _Avoid_: Feature coverage, acceptance rate
 
-**Deploy Target**:
-A named, reusable deployment destination describing target infrastructure, connection parameters, build and deployment instructions, confirmation policy, and linked Secrets.
-_Avoid_: Environment, server config, host
+**Deployment Configuration**:
+A Project's optional description of its deployment destination, connection parameters, build and deployment instructions, confirmation policy, and authorized Secrets.
+_Avoid_: Deploy Target, environment, server config, host
 
 ### Secrets
 
@@ -97,5 +97,5 @@ The dedicated secret store holding sensitive values outside the Board database a
 _Avoid_: Keystore, secret DB
 
 **Secret**:
-A sensitive value stored in the Vault (such as an API key, OAuth bearer credential, SSH private key, GitHub access token, or cloud credential) referenced by path and selectively granted to an Agent Profile or Deploy Target.
+A sensitive value stored in the Vault (such as an API key, OAuth bearer credential, SSH private key, GitHub access token, or cloud credential) referenced by name and selectively granted to an Agent Profile or Project Deployment Configuration.
 _Avoid_: Token, key, credential, env var
