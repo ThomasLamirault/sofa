@@ -57,8 +57,8 @@ func TestPrepareRuntimeMaterializesSSHKey0600BuildsPromptAndCleansUp(t *testing.
 		t.Fatalf("expected 2 secret values for redactor, got %d", len(rt.SecretValues))
 	}
 
-	// Verify prompt includes target metadata, instructions, and mandatory human confirmation gate
-	for _, want := range []string{"prod-lightsail", "lightsail", "203.0.113.10", "ubuntu", "restart sofa.service", "MUST ask the user for explicit confirmation"} {
+	// Verify prompt includes target metadata, instructions, and the server-enforced approval notice
+	for _, want := range []string{"prod-lightsail", "lightsail", "203.0.113.10", "ubuntu", "restart sofa.service", "human approves the deployment"} {
 		if !strings.Contains(rt.PromptContext, want) {
 			t.Fatalf("expected prompt context to contain %q, got:\n%s", want, rt.PromptContext)
 		}

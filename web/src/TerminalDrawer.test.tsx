@@ -1,4 +1,4 @@
-import { render, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { wsTerminalTransport } from "./api";
 import { TerminalDrawer } from "./TerminalDrawer";
@@ -30,6 +30,45 @@ vi.mock("@xterm/addon-fit", () => ({
 }));
 
 describe("TerminalDrawer xterm buffering", () => {
+  it("requires an explicit confirmation action for a waiting Deploy run", async () => {
+    const fetchMock = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetchMock);
+    const ticket: Ticket = {
+      id: "t-deploy",
+      board_id: "b-1",
+      column_id: "c-deploy",
+      stage: "deploy",
+      title: "Deploy release",
+      description: "",
+      priority: "high",
+      tags: [],
+      repository: "",
+      execution_status: "waiting_input",
+      column_entered_at: "2026-11-28T10:00:00Z",
+      archived_at: null,
+      created_at: "2026-11-28T10:00:00Z",
+      updated_at: "2026-11-28T10:00:00Z",
+    };
+    render(
+      <TerminalDrawer
+        ticket={ticket}
+        runId="run-deploy"
+        transport={{ connect: () => ({ sendInput() {}, resize() {}, close() {} }) }}
+        onRerun={async () => {}}
+        onClose={() => {}}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Approve deployment" }));
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith("/api/runs/run-deploy/confirmation", expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ approved: true }),
+      }));
+    });
+    vi.unstubAllGlobals();
+  });
+
   it("buffers initial WebSocket chunks arriving before async xterm.js mounts and flushes them in order", async () => {
     writtenChunks.length = 0;
     fitCalls.length = 0;

@@ -47,6 +47,18 @@ func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
 		return
 	}
+	t, err := s.store.GetTicket(r.Context(), ticketID)
+	if err != nil {
+		writeStoreError(w, err)
+		return
+	}
+	if t.Stage == board.StageDeploy {
+		go func() {
+			_, _, _ = s.startTicketRun(context.Background(), ticketID, "")
+		}()
+		writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
+		return
+	}
 	run, _, err := s.startTicketRun(r.Context(), ticketID, "")
 	if err != nil {
 		writeStoreError(w, err)
@@ -208,6 +220,48 @@ func (s *Server) executeStageRun(
 			s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusCancelled})
 			return orchestrator.RunStageResult{Status: board.StatusCancelled, RunID: run.ID}, ctx.Err()
 		}
+	}
+}
+
+func (s *Server) awaitDeployConfirmation(ctx context.Context, ticketID, runID string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pending := &confirmationRequest{ticketID: ticketID, result: make(chan bool, 1), cancel: cancel}
+	if _, err := s.store.UpdateStageRun(ctx, runID, board.StatusWaitingInput, 0, 0, "", false); err != nil {
+		return err
+	}
+	s.terminals.mu.Lock()
+	s.terminals.confirmations[runID] = pending
+	s.terminals.mu.Unlock()
+	defer func() {
+		s.terminals.mu.Lock()
+		if s.terminals.confirmations[runID] == pending {
+			delete(s.terminals.confirmations, runID)
+		}
+		s.terminals.mu.Unlock()
+	}()
+	s.events.publish("ticket.updated", map[string]any{
+		"id":               ticketID,
+		"execution_status": board.StatusWaitingInput,
+		"run_id":           runID,
+	})
+
+	select {
+	case approved := <-pending.result:
+		if !approved {
+			_, _ = s.store.UpdateStageRun(context.Background(), runID, board.StatusFailed, 0, 0, "deployment confirmation rejected", true)
+			s.events.publish("ticket.updated", map[string]any{"id": ticketID, "execution_status": board.StatusFailed})
+			return errors.New("deployment confirmation rejected")
+		}
+		_, err := s.store.UpdateStageRun(ctx, runID, board.StatusRunning, 0, 0, "", false)
+		if err == nil {
+			s.events.publish("ticket.updated", map[string]any{"id": ticketID, "execution_status": board.StatusRunning, "run_id": runID})
+		}
+		return err
+	case <-ctx.Done():
+		_, _ = s.store.UpdateStageRun(context.Background(), runID, board.StatusCancelled, 0, 0, "cancelled", true)
+		s.events.publish("ticket.updated", map[string]any{"id": ticketID, "execution_status": board.StatusCancelled})
+		return ctx.Err()
 	}
 }
 
@@ -373,18 +427,30 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		runtimeDeployTargetID = profile.DeployTargetID
 	}
 	if runtimeDeployTargetID != nil && *runtimeDeployTargetID != "" {
-		if target, dtErr := s.store.GetDeployTarget(ctx, *runtimeDeployTargetID); dtErr == nil {
-			var fetcher deploy.SecretFetcher
-			if s.vault != nil {
-				fetcher = s.vault.GetSecret
-			}
-			if rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher); rtErr == nil {
-				deployCleanup = cleanup
-				deployPrompt = rt.PromptContext
-				for k, v := range rt.Env {
-					env[k] = v
-				}
-				secretValues = append(secretValues, rt.SecretValues...)
+		target, dtErr := s.store.GetDeployTarget(ctx, *runtimeDeployTargetID)
+		if dtErr != nil {
+			_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, "deployment target could not be loaded", true)
+			return board.StageRun{}, nil, fmt.Errorf("load deployment target: %w", dtErr)
+		}
+		var fetcher deploy.SecretFetcher
+		if s.vault != nil {
+			fetcher = s.vault.GetSecret
+		}
+		rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher)
+		if rtErr != nil {
+			_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, "deployment runtime could not be prepared", true)
+			return board.StageRun{}, nil, rtErr
+		}
+		deployCleanup = cleanup
+		deployPrompt = rt.PromptContext
+		for k, v := range rt.Env {
+			env[k] = v
+		}
+		secretValues = append(secretValues, rt.SecretValues...)
+		if t.Stage == board.StageDeploy && target.RequireConfirmation {
+			if err := s.awaitDeployConfirmation(ctx, t.ID, run.ID); err != nil {
+				deployCleanup()
+				return board.StageRun{}, nil, err
 			}
 		}
 	}

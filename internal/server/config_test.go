@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/vault"
@@ -543,7 +544,36 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("rerun deploy: %d %s", code, raw)
 	}
 
+	// The confirmation-enabled Deploy run must pause before launching the agent.
+	var pendingRun struct {
+		ID string `json:"id"`
+	}
 	deadline := time.Now().Add(4 * time.Second)
+	for {
+		code, raw = doJSON(http.MethodGet, "/api/tickets/"+tk.ID+"/runs", nil)
+		var runs []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		_ = json.Unmarshal(raw, &runs)
+		if len(runs) > 0 && runs[0].Status == string(board.StatusWaitingInput) {
+			pendingRun.ID = runs[0].ID
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("Deploy run did not wait for human confirmation (HTTP %d): %s", code, raw)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if _, err := os.Stat(envDump); !os.IsNotExist(err) {
+		t.Fatalf("deployment agent executed before approval; env dump error=%v", err)
+	}
+	code, raw = doJSON(http.MethodPost, "/api/runs/"+pendingRun.ID+"/confirmation", map[string]bool{"approved": true})
+	if code != http.StatusAccepted {
+		t.Fatalf("approve deploy run: %d %s", code, raw)
+	}
+
+	deadline = time.Now().Add(4 * time.Second)
 	for {
 		if b, err := os.ReadFile(envDump); err == nil && bytes.Contains(b, []byte("TARGET=staging-ssh")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5")) {
 			break

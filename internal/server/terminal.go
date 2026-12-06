@@ -79,16 +79,24 @@ type bridgeEntry struct {
 	bugTicketsCreated int
 }
 
+type confirmationRequest struct {
+	ticketID string
+	result   chan bool
+	cancel   context.CancelFunc
+}
+
 type terminalManager struct {
-	mu           sync.RWMutex
-	sessions     map[string]*activeSession // ticketID -> latest session
-	bridgeTokens map[string]bridgeEntry    // runID -> auth entry
+	mu            sync.RWMutex
+	sessions      map[string]*activeSession // ticketID -> latest session
+	bridgeTokens  map[string]bridgeEntry    // runID -> auth entry
+	confirmations map[string]*confirmationRequest
 }
 
 func newTerminalManager() *terminalManager {
 	return &terminalManager{
-		sessions:     make(map[string]*activeSession),
-		bridgeTokens: make(map[string]bridgeEntry),
+		sessions:      make(map[string]*activeSession),
+		bridgeTokens:  make(map[string]bridgeEntry),
+		confirmations: make(map[string]*confirmationRequest),
 	}
 }
 
@@ -101,6 +109,7 @@ func randomHex(nBytes int) string {
 func (s *Server) registerTerminalRoutes() {
 	s.mux.HandleFunc("POST /api/tickets/{id}/rerun", s.handleRerunTicket)
 	s.mux.HandleFunc("GET /api/tickets/{id}/runs", s.handleListTicketRuns)
+	s.mux.HandleFunc("POST /api/runs/{runID}/confirmation", s.handleRunConfirmation)
 	s.mux.HandleFunc("POST /api/internal/runs/{runID}/events", s.handleBridgeEvent)
 	s.mux.HandleFunc("POST /api/internal/runs/{runID}/bug-tickets", s.handleCreateBugTicket)
 	s.mux.HandleFunc("GET /ws/tickets/{id}/terminal", s.handleTerminalWS)
@@ -124,11 +133,44 @@ func (s *Server) getBridgeBaseURL() string {
 func (s *Server) stopTicketSession(ticketID string) {
 	s.terminals.mu.Lock()
 	prev := s.terminals.sessions[ticketID]
+	var cancelPending context.CancelFunc
+	for _, pending := range s.terminals.confirmations {
+		if pending.ticketID == ticketID {
+			cancelPending = pending.cancel
+			break
+		}
+	}
 	s.terminals.mu.Unlock()
+	if cancelPending != nil {
+		cancelPending()
+	}
 	if prev != nil {
 		prev.markCancelled()
 		_ = prev.session.Stop()
 	}
+}
+
+func (s *Server) handleRunConfirmation(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Approved bool `json:"approved"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
+		return
+	}
+
+	runID := r.PathValue("runID")
+	s.terminals.mu.Lock()
+	pending := s.terminals.confirmations[runID]
+	if pending == nil {
+		s.terminals.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "no pending confirmation for this run"})
+		return
+	}
+	delete(s.terminals.confirmations, runID)
+	pending.result <- body.Approved
+	s.terminals.mu.Unlock()
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "approval recorded"})
 }
 
 func (s *Server) handleListTicketRuns(w http.ResponseWriter, r *http.Request) {

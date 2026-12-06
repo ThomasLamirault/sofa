@@ -29,6 +29,8 @@ export function TerminalDrawer({
   const [activeTab, setActiveTab] = useState<string>("terminal");
   const [heightPx, setHeightPx] = useState(288);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [approvalPending, setApprovalPending] = useState(false);
+  const [approvalError, setApprovalError] = useState("");
 
   useEffect(() => {
     setActiveTab("terminal");
@@ -139,6 +141,24 @@ export function TerminalDrawer({
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+  };
+
+  const approveDeployment = async () => {
+    if (!runId || approvalPending) return;
+    setApprovalPending(true);
+    setApprovalError("");
+    try {
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/confirmation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved: true }),
+      });
+      if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
+    } catch (error) {
+      setApprovalError(error instanceof Error ? error.message : "Unable to approve deployment");
+    } finally {
+      setApprovalPending(false);
+    }
   };
 
   const handleSend = (e: React.FormEvent) => {
@@ -257,6 +277,22 @@ export function TerminalDrawer({
         )}
       </div>
 
+      {ticket.stage === "deploy" && ticket.execution_status === "waiting_input" && runId && (
+        <div className="flex items-center justify-between gap-3 border-t border-amber-500/30 bg-amber-500/10 px-3 py-2">
+          <div className="text-xs text-amber-100">
+            <strong>Deployment approval required.</strong> The Deploy agent has not started yet.
+            {approvalError && <p role="alert" className="mt-1 text-rose-300">{approvalError}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={() => void approveDeployment()}
+            disabled={approvalPending}
+            className="shrink-0 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            {approvalPending ? "Approving…" : "Approve deployment"}
+          </button>
+        </div>
+      )}
       {activeTab === "terminal" && (
         <form
           onSubmit={handleSend}
