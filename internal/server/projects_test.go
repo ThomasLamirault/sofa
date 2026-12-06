@@ -232,17 +232,48 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	var runResp struct {
 		ID string `json:"id"`
 	}
-	_ = json.Unmarshal(runRaw, &runResp)
+	if err := json.Unmarshal(runRaw, &runResp); err != nil {
+		t.Fatalf("decode rerun response: %v (%s)", err, runRaw)
+	}
+	if runResp.ID == "" {
+		t.Fatalf("rerun response did not include a run ID: %s", runRaw)
+	}
 
-	// Wait until run reaches ready
-	deadline := time.Now().Add(5 * time.Second)
+	// The rerun response identifies the run synchronously, but the fake agent's
+	// ready event is persisted asynchronously. Wait for that exact run rather
+	// than accepting any ready run, and allow for slower -race/Postgres runs.
+	deadline := time.Now().Add(30 * time.Second)
 	for {
-		_, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/runs", nil)
-		if strings.Contains(string(runsRaw), `"status":"ready"`) {
+		code, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/runs", nil)
+		if code != http.StatusOK {
+			t.Fatalf("list ticket runs returned %d: %s", code, runsRaw)
+		}
+		var runs []struct {
+			ID           string `json:"id"`
+			Status       string `json:"status"`
+			ErrorMessage string `json:"error_message"`
+		}
+		if err := json.Unmarshal(runsRaw, &runs); err != nil {
+			t.Fatalf("decode ticket runs: %v (%s)", err, runsRaw)
+		}
+		ready := false
+		for _, run := range runs {
+			if run.ID != runResp.ID {
+				continue
+			}
+			switch run.Status {
+			case "ready":
+				ready = true
+			case "failed", "cancelled":
+				t.Fatalf("run %s ended with status %s: %s", run.ID, run.Status, run.ErrorMessage)
+			}
+			break
+		}
+		if ready {
 			break
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for ready run: %s", runsRaw)
+			t.Fatalf("timed out waiting for run %s to become ready: %s", runResp.ID, runsRaw)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
