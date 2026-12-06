@@ -559,4 +559,24 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if updated.DeployTargetID != nil {
 		t.Fatalf("expected deploy_target_id cleared, got %s", raw)
 	}
+
+	// A Deploy run without any ticket, project, or profile target must fail before launching the agent.
+	if err := os.Remove(envDump); err != nil {
+		t.Fatalf("remove previous agent env dump: %v", err)
+	}
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/rerun", nil)
+	if code == http.StatusAccepted || !bytes.Contains(raw, []byte("no deployment target configured")) {
+		t.Fatalf("rerun without deploy target should return an explicit error, got %d: %s", code, raw)
+	}
+
+	runs, err := store.ListStageRuns(ctx, tk.ID)
+	if err != nil {
+		t.Fatalf("list stage runs: %v", err)
+	}
+	if len(runs) < 2 || runs[0].Status != "failed" || runs[0].ErrorMessage != "no deployment target configured" {
+		t.Fatalf("expected newest stage run to fail for missing deployment target, got %+v", runs)
+	}
+	if _, err := os.Stat(envDump); !os.IsNotExist(err) {
+		t.Fatalf("expected agent not to launch without a deploy target; env dump stat error=%v", err)
+	}
 }

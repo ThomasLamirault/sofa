@@ -284,6 +284,28 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		}
 	}
 
+	// Resolve the effective deploy target before preparing a workspace. A Deploy run
+	// without one is a configuration error and must not launch an agent or remote work.
+	var runtimeDeployTargetID *string
+	if t.Stage == board.StageDeploy {
+		// Precedence on Deploy: Ticket override > Project default > Agent Profile default.
+		runtimeDeployTargetID = effectiveDeployTargetID
+		if (runtimeDeployTargetID == nil || *runtimeDeployTargetID == "") && profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
+			runtimeDeployTargetID = profile.DeployTargetID
+		}
+		if runtimeDeployTargetID == nil || *runtimeDeployTargetID == "" {
+			const reason = "no deployment target configured"
+			if _, updateErr := s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, reason, true); updateErr != nil {
+				return board.StageRun{}, nil, fmt.Errorf("%s: %w", reason, updateErr)
+			}
+			s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusFailed})
+			return board.StageRun{}, nil, errors.New(reason)
+		}
+	} else if profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
+		// On non-Deploy stages, inject the Deploy Target only when explicitly configured on the Agent Profile.
+		runtimeDeployTargetID = profile.DeployTargetID
+	}
+
 	reposRoot := os.Getenv("SOFA_REPOSITORIES_ROOT")
 	if appSettings, err := s.store.GetSettings(ctx); err == nil && strings.TrimSpace(appSettings.RepositoriesRoot) != "" {
 		reposRoot = appSettings.RepositoriesRoot
@@ -330,17 +352,6 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 
 	deployCleanup := func() {}
 	var deployPrompt string
-	var runtimeDeployTargetID *string
-	if t.Stage == board.StageDeploy {
-		// Precedence on Deploy: Ticket override > Project default > Agent Profile default.
-		runtimeDeployTargetID = effectiveDeployTargetID
-		if (runtimeDeployTargetID == nil || *runtimeDeployTargetID == "") && profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
-			runtimeDeployTargetID = profile.DeployTargetID
-		}
-	} else if profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
-		// On non-Deploy stages, inject the Deploy Target only when explicitly configured on the Agent Profile.
-		runtimeDeployTargetID = profile.DeployTargetID
-	}
 	if runtimeDeployTargetID != nil && *runtimeDeployTargetID != "" {
 		if target, dtErr := s.store.GetDeployTarget(ctx, *runtimeDeployTargetID); dtErr == nil {
 			var fetcher deploy.SecretFetcher
