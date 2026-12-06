@@ -14,16 +14,22 @@ import (
 
 func scanProject(row pgx.Row) (board.Project, error) {
 	var p board.Project
-	var varsRaw, gatesRaw []byte
+	var varsRaw, gatesRaw, deploymentRaw []byte
 	err := row.Scan(
 		&p.ID, &p.Name, &p.Description, &p.Repository, &p.DefaultDeployTargetID,
-		&varsRaw, &gatesRaw, &p.CreatedAt, &p.UpdatedAt,
+		&deploymentRaw, &varsRaw, &gatesRaw, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return board.Project{}, board.ErrNotFound
 		}
 		return board.Project{}, err
+	}
+	if len(deploymentRaw) > 0 && string(deploymentRaw) != "null" {
+		var config board.ProjectDeploymentConfig
+		if err := json.Unmarshal(deploymentRaw, &config); err == nil {
+			p.DeploymentConfig = &config
+		}
 	}
 	if err := json.Unmarshal(varsRaw, &p.VariableNames); err != nil || p.VariableNames == nil {
 		p.VariableNames = []string{}
@@ -40,17 +46,17 @@ func (s *Store) CreateProject(ctx context.Context, in board.ProjectInput) (board
 	}
 	gatesRaw, _ := json.Marshal(in.TransitionGates)
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO projects (name, description, repository, default_deploy_target_id, transition_gates)
-		 VALUES ($1, $2, $3, $4, $5)
-		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, transition_gates, created_at, updated_at`,
-		in.Name, in.Description, in.Repository, in.DefaultDeployTargetID, gatesRaw,
+		`INSERT INTO projects (name, description, repository, default_deploy_target_id, deployment_config, transition_gates)
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 RETURNING id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at`,
+		in.Name, in.Description, in.Repository, in.DefaultDeployTargetID, in.DeploymentConfig, gatesRaw,
 	)
 	return scanProject(row)
 }
 
 func (s *Store) ListProjects(ctx context.Context) ([]board.Project, error) {
 	rows, err := s.pool.Query(ctx,
-		`SELECT id, name, description, repository, default_deploy_target_id, variable_names, transition_gates, created_at, updated_at
+		`SELECT id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at
 		 FROM projects ORDER BY name ASC`,
 	)
 	if err != nil {
@@ -71,7 +77,7 @@ func (s *Store) ListProjects(ctx context.Context) ([]board.Project, error) {
 
 func (s *Store) GetProject(ctx context.Context, id string) (board.Project, error) {
 	row := s.pool.QueryRow(ctx,
-		`SELECT id, name, description, repository, default_deploy_target_id, variable_names, transition_gates, created_at, updated_at
+		`SELECT id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at
 		 FROM projects WHERE id = $1`,
 		id,
 	)
@@ -88,6 +94,7 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 		Description:           cur.Description,
 		Repository:            cur.Repository,
 		DefaultDeployTargetID: cur.DefaultDeployTargetID,
+		DeploymentConfig:      cur.DeploymentConfig,
 		TransitionGates:       cur.TransitionGates,
 	}
 	if in.Name != nil {
@@ -108,6 +115,11 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 			merged.DefaultDeployTargetID = in.DefaultDeployTargetID
 		}
 	}
+	if in.ClearDeployment {
+		merged.DeploymentConfig = nil
+	} else if in.DeploymentConfig != nil {
+		merged.DeploymentConfig = in.DeploymentConfig
+	}
 	if in.TransitionGates != nil {
 		merged.TransitionGates = *in.TransitionGates
 	}
@@ -117,10 +129,10 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 	gatesRaw, _ := json.Marshal(merged.TransitionGates)
 	row := s.pool.QueryRow(ctx,
 		`UPDATE projects
-		 SET name = $2, description = $3, repository = $4, default_deploy_target_id = $5, transition_gates = $6, updated_at = now()
+		 SET name = $2, description = $3, repository = $4, default_deploy_target_id = $5, deployment_config = $6, transition_gates = $7, updated_at = now()
 		 WHERE id = $1
-		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, transition_gates, created_at, updated_at`,
-		id, merged.Name, merged.Description, merged.Repository, merged.DefaultDeployTargetID, gatesRaw,
+		 RETURNING id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at`,
+		id, merged.Name, merged.Description, merged.Repository, merged.DefaultDeployTargetID, merged.DeploymentConfig, gatesRaw,
 	)
 	return scanProject(row)
 }
@@ -159,7 +171,7 @@ func (s *Store) AddProjectVariableName(ctx context.Context, projectID, name stri
 	raw, _ := json.Marshal(cur.VariableNames)
 	row := s.pool.QueryRow(ctx,
 		`UPDATE projects SET variable_names = $2, updated_at = now() WHERE id = $1
-		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, transition_gates, created_at, updated_at`,
+		 RETURNING id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at`,
 		projectID, raw,
 	)
 	return scanProject(row)
@@ -179,7 +191,7 @@ func (s *Store) RemoveProjectVariableName(ctx context.Context, projectID, name s
 	raw, _ := json.Marshal(filtered)
 	row := s.pool.QueryRow(ctx,
 		`UPDATE projects SET variable_names = $2, updated_at = now() WHERE id = $1
-		 RETURNING id, name, description, repository, default_deploy_target_id, variable_names, transition_gates, created_at, updated_at`,
+		 RETURNING id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at`,
 		projectID, raw,
 	)
 	return scanProject(row)

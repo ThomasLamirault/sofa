@@ -200,7 +200,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("GET /api/projects leaked raw secret value: %s", listRaw)
 	}
 
-	// 3. Create Ticket linked to Project without specifying repository or deploy_target -> inherits both!
+	// 3. Link a ticket to the project. Repository inheritance remains, but legacy deploy target IDs are not copied onto new tickets.
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
 		"title":      "Add light theme",
 		"priority":   "high",
@@ -223,8 +223,8 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if ticket.Repository != localRepo {
 		t.Fatalf("expected ticket to inherit project repository %q, got %q", localRepo, ticket.Repository)
 	}
-	if ticket.DeployTargetID == nil || *ticket.DeployTargetID != dt.ID {
-		t.Fatalf("expected ticket to inherit project deploy target %q, got %+v", dt.ID, ticket.DeployTargetID)
+	if ticket.DeployTargetID != nil {
+		t.Fatalf("new ticket unexpectedly inherited a legacy deploy target ID: %+v", ticket.DeployTargetID)
 	}
 
 	// Filter board by project_id

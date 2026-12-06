@@ -205,6 +205,13 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		}
 	}
 
+	var project *board.Project
+	if t.ProjectID != nil && *t.ProjectID != "" {
+		if p, projectErr := s.store.GetProject(ctx, *t.ProjectID); projectErr == nil {
+			project = &p
+		}
+	}
+
 	s.stopTicketSession(ticketID)
 
 	if sessionID == "" {
@@ -213,6 +220,11 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	run, err := s.store.CreateStageRun(ctx, t.ID, t.Stage, col.AgentProfileID, sessionID)
 	if err != nil {
 		return board.StageRun{}, nil, err
+	}
+	if t.Stage == board.StageDeploy && (project == nil || project.DeploymentConfig == nil) {
+		const message = "deployment is not configured for this project"
+		failedRun, _ := s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, message, true)
+		return failedRun, nil, errors.New(message)
 	}
 
 	env := map[string]string{
@@ -224,7 +236,10 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	var secretValues []string
 	var githubToken string
 	if s.vault != nil {
-		secretNames := append([]string{}, profile.AllowedSecrets...)
+		var secretNames []string
+		if t.Stage != board.StageDeploy {
+			secretNames = append(secretNames, profile.AllowedSecrets...)
+		}
 		if profile.APIKeySecretName != "" {
 			secretNames = append(secretNames, profile.APIKeySecretName)
 		}
@@ -247,38 +262,30 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 
 	effectiveRepo := strings.TrimSpace(t.Repository)
-	effectiveDeployTargetID := t.DeployTargetID
-	var project *board.Project
 	var projectVarEnvNames []string
-	if t.ProjectID != nil && *t.ProjectID != "" {
-		if p, pErr := s.store.GetProject(ctx, *t.ProjectID); pErr == nil {
-			project = &p
-			if strings.TrimSpace(p.Repository) != "" {
-				effectiveRepo = strings.TrimSpace(p.Repository)
-			}
-			if (effectiveDeployTargetID == nil || *effectiveDeployTargetID == "") && p.DefaultDeployTargetID != nil {
-				effectiveDeployTargetID = p.DefaultDeployTargetID
-			}
-			env["SOFA_PROJECT_ID"] = p.ID
-			env["SOFA_PROJECT_NAME"] = p.Name
-			if s.vault != nil {
-				for _, varName := range p.VariableNames {
-					val, vErr := s.vault.GetProjectVariable(ctx, p.ID, varName)
-					if vErr != nil || val == "" {
-						continue
-					}
-					secretValues = append(secretValues, val)
-					sanitized := board.SanitizeEnvName(varName)
-					env["SOFA_PROJECT_VAR_"+sanitized] = val
-					if !isProtectedEnvName(sanitized) {
-						env[sanitized] = val
-						projectVarEnvNames = append(projectVarEnvNames, sanitized)
-					} else {
-						projectVarEnvNames = append(projectVarEnvNames, "SOFA_PROJECT_VAR_"+sanitized)
-					}
-					if githubToken == "" && strings.Contains(strings.ToLower(varName), "github") {
-						githubToken = val
-					}
+	if project != nil {
+		if strings.TrimSpace(project.Repository) != "" {
+			effectiveRepo = strings.TrimSpace(project.Repository)
+		}
+		env["SOFA_PROJECT_ID"] = project.ID
+		env["SOFA_PROJECT_NAME"] = project.Name
+		if s.vault != nil {
+			for _, varName := range project.VariableNames {
+				val, vErr := s.vault.GetProjectVariable(ctx, project.ID, varName)
+				if vErr != nil || val == "" {
+					continue
+				}
+				secretValues = append(secretValues, val)
+				sanitized := board.SanitizeEnvName(varName)
+				env["SOFA_PROJECT_VAR_"+sanitized] = val
+				if !isProtectedEnvName(sanitized) {
+					env[sanitized] = val
+					projectVarEnvNames = append(projectVarEnvNames, sanitized)
+				} else {
+					projectVarEnvNames = append(projectVarEnvNames, "SOFA_PROJECT_VAR_"+sanitized)
+				}
+				if githubToken == "" && strings.Contains(strings.ToLower(varName), "github") {
+					githubToken = val
 				}
 			}
 		}
@@ -330,32 +337,33 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 
 	deployCleanup := func() {}
 	var deployPrompt string
-	var runtimeDeployTargetID *string
-	if t.Stage == board.StageDeploy {
-		// Precedence on Deploy: Ticket override > Project default > Agent Profile default.
-		runtimeDeployTargetID = effectiveDeployTargetID
-		if (runtimeDeployTargetID == nil || *runtimeDeployTargetID == "") && profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
-			runtimeDeployTargetID = profile.DeployTargetID
+	if t.Stage == board.StageDeploy && project != nil && project.DeploymentConfig != nil {
+		config := project.DeploymentConfig
+		requireConfirmation := config.RequireConfirmation != nil && *config.RequireConfirmation
+		target := board.DeployTarget{
+			Name:                project.Name,
+			TargetType:          config.TargetType,
+			Config:              config.Config,
+			Instructions:        config.Instructions,
+			RequireConfirmation: requireConfirmation,
+			AllowedSecrets:      config.AllowedSecrets,
+			DefaultRepository:   project.Repository,
 		}
-	} else if profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
-		// On non-Deploy stages, inject the Deploy Target only when explicitly configured on the Agent Profile.
-		runtimeDeployTargetID = profile.DeployTargetID
-	}
-	if runtimeDeployTargetID != nil && *runtimeDeployTargetID != "" {
-		if target, dtErr := s.store.GetDeployTarget(ctx, *runtimeDeployTargetID); dtErr == nil {
-			var fetcher deploy.SecretFetcher
-			if s.vault != nil {
-				fetcher = s.vault.GetSecret
-			}
-			if rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher); rtErr == nil {
-				deployCleanup = cleanup
-				deployPrompt = rt.PromptContext
-				for k, v := range rt.Env {
-					env[k] = v
-				}
-				secretValues = append(secretValues, rt.SecretValues...)
-			}
+		var fetcher deploy.SecretFetcher
+		if s.vault != nil {
+			fetcher = s.vault.GetSecret
 		}
+		rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher)
+		if rtErr != nil {
+			_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, rtErr.Error(), true)
+			return board.StageRun{}, nil, rtErr
+		}
+		deployCleanup = cleanup
+		deployPrompt = rt.PromptContext
+		for k, v := range rt.Env {
+			env[k] = v
+		}
+		secretValues = append(secretValues, rt.SecretValues...)
 	}
 
 	var sysPromptParts []string
