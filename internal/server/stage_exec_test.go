@@ -13,32 +13,22 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"go.temporal.io/sdk/activity"
 	"go.temporal.io/sdk/converter"
 	"go.temporal.io/sdk/testsuite"
 )
 
 func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openIsolatedTestStore(t)
 
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")
-	// First ticket holds the slot for ~3.2s before signalling ready; second ticket waits in queue.
+	holdStartedFile := filepath.Join(binDir, "hold-started")
+	// First ticket holds the slot for ~3s before signalling ready; second ticket waits in queue.
 	script := `#!/bin/sh
 if [ "$SOFA_TICKET_ID" = "$HOLD_TICKET_ID" ]; then
+  : > "$HOLD_STARTED_FILE"
   sleep 3
 fi
 curl -s -X POST "$SOFA_BRIDGE_URL" \
@@ -75,6 +65,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 
 	t.Setenv("HOLD_TICKET_ID", tk1.ID)
+	t.Setenv("HOLD_STARTED_FILE", holdStartedFile)
 
 	// Start an HTTP test server for bridge callbacks
 	ts := httptest.NewServer(srv)
@@ -96,8 +87,18 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		done1 <- execErr
 	}()
 
-	// Give tk1 a moment to acquire the Design slot
-	time.Sleep(350 * time.Millisecond)
+	// Wait until the first agent process has started. At this point tk1 has
+	// necessarily acquired the Design slot, so tk2 will exercise the queue path.
+	startDeadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(holdStartedFile); err == nil {
+			break
+		}
+		if time.Now().After(startDeadline) {
+			t.Fatal("timed out waiting for first fake-pi process to acquire the slot")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 
 	// Run tk2 inside a Temporal TestActivityEnvironment and verify it heartbeats WHILE queued!
 	var s2 testsuite.WorkflowTestSuite

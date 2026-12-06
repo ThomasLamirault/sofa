@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,28 +17,54 @@ import (
 
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-func openTestServer(t *testing.T) *server.Server {
+func openIsolatedTestStore(t *testing.T) *storage.Store {
 	t.Helper()
 
 	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
 	if dsn == "" {
 		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
 	}
-
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
+
+	admin, err := pgxpool.New(ctx, dsn)
 	if err != nil {
-		t.Fatalf("failed to open test postgres store: %v", err)
+		t.Fatalf("failed to open test postgres admin pool: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(admin.Close)
 
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("failed to reset test store: %v", err)
+	schemaSuffix := make([]byte, 12)
+	if _, err := rand.Read(schemaSuffix); err != nil {
+		t.Fatalf("generate isolated test schema name: %v", err)
 	}
+	schema := "sofa_test_" + hex.EncodeToString(schemaSuffix)
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+schema); err != nil {
+		t.Fatalf("create isolated test schema: %v", err)
+	}
+	t.Cleanup(func() {
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA IF EXISTS "+schema+" CASCADE"); err != nil {
+			t.Errorf("drop isolated test schema %s: %v", schema, err)
+		}
+	})
 
-	return server.New(server.Config{Store: store})
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse test postgres config: %v", err)
+	}
+	poolConfig.ConnConfig.RuntimeParams["search_path"] = schema
+	store, err := storage.OpenWithPoolConfig(ctx, poolConfig)
+	if err != nil {
+		t.Fatalf("failed to open isolated test postgres store: %v", err)
+	}
+	t.Cleanup(store.Close)
+	return store
+}
+
+func openTestServer(t *testing.T) *server.Server {
+	t.Helper()
+	return server.New(server.Config{Store: openIsolatedTestStore(t)})
 }
 
 func TestHealthEndpointReturnsOK(t *testing.T) {
