@@ -30,6 +30,7 @@ function makeInMemoryAPI(
     discoveredSkills?: Skill[];
     artifacts?: Artifact[];
     decisions?: import("./types").GateDecision[];
+    secretNames?: string[];
   },
 ): {
   api: SofaAPI;
@@ -44,7 +45,9 @@ function makeInMemoryAPI(
     sealed: false,
     authenticated: true,
   };
-  const secrets = new Map<string, string>();
+  const secrets = new Map<string, string>(
+    (opts?.secretNames ?? []).map((name) => [name, "test-secret-value"]),
+  );
   const libraries: SkillLibrary[] = [];
   const discoveredSkills: Skill[] = opts?.discoveredSkills ?? [];
   const profiles: AgentProfile[] = [];
@@ -665,7 +668,7 @@ describe("SoFa Kanban Board", () => {
 
   it("manages Projects with Vault variables in the Projects tab and associates a new Ticket with a Project", async () => {
     const user = userEvent.setup();
-    const { api } = makeInMemoryAPI();
+    const { api } = makeInMemoryAPI([], { secretNames: ["DEPLOY_KEY"] });
 
     render(<App api={api} />);
     await screen.findByRole("region", { name: "Draft" });
@@ -682,13 +685,42 @@ describe("SoFa Kanban Board", () => {
     await user.selectOptions(within(projectsPanel).getByLabelText(/deployment type/i), "lightsail");
     await user.type(within(projectsPanel).getByLabelText(/^host$/i), "203.0.113.10");
     await user.type(within(projectsPanel).getByLabelText(/^user$/i), "deploy");
+    const connectionConfig = within(projectsPanel).getByLabelText(/additional connection config/i);
+    await user.clear(connectionConfig);
+    await user.click(connectionConfig);
+    await user.paste('{"region":"eu-west-1","port":22}');
     await user.type(within(projectsPanel).getByLabelText(/build & deploy instructions/i), "Deploy using compose");
+    await user.click(within(projectsPanel).getByLabelText(/deploy_key/i));
     await user.click(within(projectsPanel).getByRole("button", { name: /create project/i }));
 
     expect(await within(projectsPanel).findByText("SoFa App")).toBeInTheDocument();
-    expect((await api.listProjects())[0].deployment_config?.target_type).toBe("lightsail");
     expect(within(projectsPanel).getByText("lightsail")).toBeInTheDocument();
     expect(within(projectsPanel).getByText(/confirmation required/i)).toBeInTheDocument();
+
+    // Reopen the saved project to verify the edit form reloads the full deployment config.
+    await user.click(within(projectsPanel).getByRole("button", { name: /edit project sofa app/i }));
+    expect(within(projectsPanel).getByLabelText(/deployment type/i)).toHaveValue("lightsail");
+    expect(within(projectsPanel).getByLabelText(/^host$/i)).toHaveValue("203.0.113.10");
+    expect(within(projectsPanel).getByLabelText(/^user$/i)).toHaveValue("deploy");
+    expect(within(projectsPanel).getByLabelText(/additional connection config/i)).toHaveValue(
+      '{\n  "region": "eu-west-1",\n  "port": 22\n}',
+    );
+    expect(within(projectsPanel).getByLabelText(/build & deploy instructions/i)).toHaveValue("Deploy using compose");
+    expect(within(projectsPanel).getByLabelText(/deploy_key/i)).toBeChecked();
+    expect(within(projectsPanel).getByLabelText(/require human confirmation/i)).toBeChecked();
+    await user.click(within(projectsPanel).getByRole("button", { name: /update project/i }));
+
+    expect(await api.listProjects()).toMatchObject([
+      {
+        deployment_config: {
+          target_type: "lightsail",
+          config: { host: "203.0.113.10", user: "deploy", region: "eu-west-1", port: 22 },
+          instructions: "Deploy using compose",
+          allowed_secrets: ["DEPLOY_KEY"],
+          require_confirmation: true,
+        },
+      },
+    ]);
 
     // Add a Vault variable to the Project
     await user.type(within(projectsPanel).getByLabelText(/variable name/i), "STAGING_API_KEY");
