@@ -172,7 +172,7 @@ func TestProjectDeploymentMigrationPreservesDefaultsAndReportsConflicts(t *testi
 	}
 	foundConflictNotice := false
 	for _, notice := range notices {
-		if strings.Contains(notice, "ticket deploy-target overrides") && strings.Contains(notice, "1 project") {
+		if strings.Contains(notice, "project legacy-project") && strings.Contains(notice, "ticket deploy-target overrides") {
 			foundConflictNotice = true
 			break
 		}

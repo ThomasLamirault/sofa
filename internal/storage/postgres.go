@@ -6,11 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"sort"
+	"strings"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/migrations"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -18,8 +21,27 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
+func logPostgresNotice(_ *pgconn.PgConn, notice *pgconn.Notice) {
+	if strings.HasPrefix(notice.Message, "SoFA migration:") {
+		log.Printf("PostgreSQL NOTICE: %s", notice.Message)
+	}
+}
+
+func newPoolConfig(dsn string) (*pgxpool.Config, error) {
+	poolConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, err
+	}
+	poolConfig.ConnConfig.OnNotice = logPostgresNotice
+	return poolConfig, nil
+}
+
 func Open(ctx context.Context, dsn string) (*Store, error) {
-	pool, err := pgxpool.New(ctx, dsn)
+	poolConfig, err := newPoolConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse postgres config: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
