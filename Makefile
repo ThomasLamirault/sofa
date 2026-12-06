@@ -15,7 +15,7 @@ infra-down:
 infra-status:
 	$(COMPOSE) ps
 
-test-go:
+test-go: build-web
 	SOFA_TEST_DATABASE_URL="$(SOFA_TEST_DATABASE_URL)" go test -v -race ./...
 
 test-web:
@@ -24,7 +24,7 @@ test-web:
 test: test-go test-web
 
 build-web:
-	cd web && npm run build
+	cd web && (test -x node_modules/.bin/tsc || npm ci) && npm run build
 
 build: build-web
 	go build -o bin/sofa ./cmd/sofa
