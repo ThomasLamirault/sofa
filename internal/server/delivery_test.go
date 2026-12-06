@@ -2,7 +2,6 @@ package server_test
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,23 +13,10 @@ import (
 
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 )
 
 func TestStageHandoffsTestMetricsDeterministicDoneReportAndArchiveRead(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
-	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openIsolatedTestStore(t)
 
 	binDir := t.TempDir()
 	handoffCapture := filepath.Join(binDir, "implement-prompt.txt")

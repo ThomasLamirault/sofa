@@ -1,4 +1,4 @@
-package server
+package server_test
 
 import (
 	"context"
@@ -12,7 +12,7 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
+	"github.com/ThomasLamirault/SoFa/internal/server"
 )
 
 type noOpStageOrchestrator struct{}
@@ -22,19 +22,8 @@ func (noOpStageOrchestrator) OnRerun(context.Context, board.Ticket, int) error  
 func (noOpStageOrchestrator) OnArchive(context.Context, string) error               { return nil }
 
 func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openIsolatedTestStore(t)
 
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")
@@ -54,7 +43,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatal(err)
 	}
 
-	srv := New(Config{
+	srv := server.New(server.Config{
 		Store:        store,
 		Runner:       runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
 		DataDir:      t.TempDir(),
@@ -104,7 +93,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		}
 	})
 	go func() {
-		_, execErr := srv.executeStageRun(context.Background(), orchestrator.RunStageInput{
+		_, execErr := srv.ExecuteStageRunWithHeartbeat(context.Background(), orchestrator.RunStageInput{
 			TicketID:       tk1.ID,
 			Stage:          board.StageDesign,
 			SessionID:      "sess-1",
@@ -129,7 +118,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	// Temporal test environment batches heartbeats and can flush after activity
 	// teardown, obscuring this activity-level behavior with a test-harness race.
 	var queuedHeartbeats atomic.Int32
-	res, err := srv.executeStageRun(context.Background(), orchestrator.RunStageInput{
+	res, err := srv.ExecuteStageRunWithHeartbeat(context.Background(), orchestrator.RunStageInput{
 		TicketID:       tk2.ID,
 		Stage:          board.StageDesign,
 		SessionID:      "sess-2",
