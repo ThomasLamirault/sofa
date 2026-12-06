@@ -5,38 +5,75 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"testing/fstest"
 	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
+	"github.com/jackc/pgx/v5"
 )
 
-func openTestServer(t *testing.T) *server.Server {
+var testSchemaID atomic.Uint64
+
+func openTestStore(t *testing.T) *storage.Store {
 	t.Helper()
 
 	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
 	if dsn == "" {
 		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
 	}
-
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
+	admin, err := pgx.Connect(ctx, dsn)
 	if err != nil {
-		t.Fatalf("failed to open test postgres store: %v", err)
+		t.Fatalf("failed to connect to test postgres: %v", err)
 	}
-	t.Cleanup(func() { store.Close() })
-
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("failed to reset test store: %v", err)
+	// Keep each test's database state separate: stage-run goroutines may outlive
+	// the test that started them, and must not write into the next test's tables.
+	schema := fmt.Sprintf("sofa_test_%d_%d", os.Getpid(), testSchemaID.Add(1))
+	if _, err := admin.Exec(ctx, "CREATE SCHEMA "+pgx.Identifier{schema}.Sanitize()); err != nil {
+		_ = admin.Close(ctx)
+		t.Fatalf("failed to create isolated test schema: %v", err)
 	}
 
-	return server.New(server.Config{Store: store})
+	storeDSN, err := url.Parse(dsn)
+	if err != nil {
+		_, _ = admin.Exec(ctx, "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE")
+		_ = admin.Close(ctx)
+		t.Fatalf("failed to parse test database URL: %v", err)
+	}
+	query := storeDSN.Query()
+	query.Set("search_path", schema)
+	storeDSN.RawQuery = query.Encode()
+
+	var store *storage.Store
+	t.Cleanup(func() {
+		if store != nil {
+			store.Close()
+		}
+		if _, err := admin.Exec(context.Background(), "DROP SCHEMA "+pgx.Identifier{schema}.Sanitize()+" CASCADE"); err != nil {
+			t.Errorf("failed to drop isolated test schema %q: %v", schema, err)
+		}
+		_ = admin.Close(context.Background())
+	})
+
+	store, err = storage.Open(ctx, storeDSN.String())
+	if err != nil {
+		t.Fatalf("failed to open isolated test postgres store: %v", err)
+	}
+	return store
+}
+
+func openTestServer(t *testing.T) *server.Server {
+	t.Helper()
+	return server.New(server.Config{Store: openTestStore(t)})
 }
 
 func TestHealthEndpointReturnsOK(t *testing.T) {

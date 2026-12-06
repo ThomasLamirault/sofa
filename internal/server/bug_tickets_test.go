@@ -16,7 +16,6 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"github.com/ThomasLamirault/SoFa/internal/storage"
 )
 
 type spyOrchestrator struct {
@@ -35,19 +34,7 @@ func (s *spyOrchestrator) OnRerun(_ context.Context, _ board.Ticket, _ int) erro
 func (s *spyOrchestrator) OnArchive(_ context.Context, _ string) error            { return nil }
 
 func TestTestAgentCreatesBugTicketInImplementWithProjectInheritance(t *testing.T) {
-	dsn := os.Getenv("SOFA_TEST_DATABASE_URL")
-	if dsn == "" {
-		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
-	}
-	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
-	t.Cleanup(func() { store.Close() })
-	if err := store.ResetForTest(ctx); err != nil {
-		t.Fatalf("reset store: %v", err)
-	}
+	store := openTestStore(t)
 
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")
