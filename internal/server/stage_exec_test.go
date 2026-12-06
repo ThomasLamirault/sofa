@@ -25,7 +25,7 @@ func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T
 		dsn = "postgres://sofa:sofa@127.0.0.1:5432/sofa_test?sslmode=disable"
 	}
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
+	store, err := storage.OpenForTest(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open store: %v", err)
 	}

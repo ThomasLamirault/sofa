@@ -182,6 +182,8 @@ cd web && npm run dev
 make infra-down
 ```
 
+The Go server integration tests use a unique temporary PostgreSQL schema per test store and drop it during cleanup. Concurrent test binaries therefore do not share or truncate one another's test tables; the configured test database user must be allowed to create and drop schemas.
+
 ---
 
 ## Project Structure

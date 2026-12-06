@@ -26,7 +26,7 @@ func openTestServer(t *testing.T) *server.Server {
 	}
 
 	ctx := context.Background()
-	store, err := storage.Open(ctx, dsn)
+	store, err := storage.OpenForTest(ctx, dsn)
 	if err != nil {
 		t.Fatalf("failed to open test postgres store: %v", err)
 	}

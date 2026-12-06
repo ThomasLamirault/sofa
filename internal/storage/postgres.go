@@ -2,6 +2,8 @@ package storage
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,7 +17,9 @@ import (
 )
 
 type Store struct {
-	pool *pgxpool.Pool
+	pool          *pgxpool.Pool
+	testSchema    string
+	testAdminPool *pgxpool.Pool
 }
 
 func Open(ctx context.Context, dsn string) (*Store, error) {
@@ -23,6 +27,10 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	if err != nil {
 		return nil, fmt.Errorf("connect postgres: %w", err)
 	}
+	return openPool(ctx, pool)
+}
+
+func openPool(ctx context.Context, pool *pgxpool.Pool) (*Store, error) {
 	if err := pool.Ping(ctx); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("ping postgres: %w", err)
@@ -40,8 +48,56 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	return s, nil
 }
 
+// OpenForTest opens a store in a unique schema within the supplied database.
+// This keeps ResetForTest and test writes isolated from other test binaries,
+// including binaries that still use the database's default schema.
+func OpenForTest(ctx context.Context, dsn string) (*Store, error) {
+	suffix := make([]byte, 16)
+	if _, err := rand.Read(suffix); err != nil {
+		return nil, fmt.Errorf("generate test schema name: %w", err)
+	}
+	schema := "sofa_test_" + hex.EncodeToString(suffix)
+
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		return nil, fmt.Errorf("connect postgres for test schema: %w", err)
+	}
+	if _, err := adminPool.Exec(ctx, fmt.Sprintf(`CREATE SCHEMA "%s"`, schema)); err != nil {
+		adminPool.Close()
+		return nil, fmt.Errorf("create test schema %s: %w", schema, err)
+	}
+
+	config, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		_, _ = adminPool.Exec(ctx, fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, schema))
+		adminPool.Close()
+		return nil, fmt.Errorf("parse postgres config for test schema: %w", err)
+	}
+	config.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
+	pool, err := pgxpool.NewWithConfig(ctx, config)
+	if err != nil {
+		_, _ = adminPool.Exec(ctx, fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, schema))
+		adminPool.Close()
+		return nil, fmt.Errorf("connect postgres test schema: %w", err)
+	}
+
+	store, err := openPool(ctx, pool)
+	if err != nil {
+		_, _ = adminPool.Exec(ctx, fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, schema))
+		adminPool.Close()
+		return nil, err
+	}
+	store.testSchema = schema
+	store.testAdminPool = adminPool
+	return store, nil
+}
+
 func (s *Store) Close() {
 	s.pool.Close()
+	if s.testAdminPool != nil {
+		_, _ = s.testAdminPool.Exec(context.Background(), fmt.Sprintf(`DROP SCHEMA "%s" CASCADE`, s.testSchema))
+		s.testAdminPool.Close()
+	}
 }
 
 func (s *Store) ResetForTest(ctx context.Context) error {
