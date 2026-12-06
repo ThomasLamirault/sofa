@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type {
   AgentProfile,
@@ -599,6 +599,109 @@ describe("SoFa Kanban Board", () => {
     // Trigger Rerun
     await user.click(within(termDrawer).getByRole("button", { name: /rerun/i }));
     expect(await within(designCol).findByText(/running/i)).toBeInTheDocument();
+  });
+
+  it("scrolls to the terminal on every card click and keeps it attached to the clicked ticket", async () => {
+    const user = userEvent.setup();
+    const now = "2026-11-28T10:00:00Z";
+    const tickets: Ticket[] = [
+      {
+        id: "t-term-a",
+        board_id: "board-1",
+        column_id: "col-design",
+        stage: "design",
+        title: "Terminal ticket A",
+        description: "",
+        priority: "high",
+        tags: [],
+        repository: "",
+        execution_status: "idle",
+        column_entered_at: now,
+        archived_at: null,
+        created_at: now,
+        updated_at: now,
+      },
+      {
+        id: "t-term-b",
+        board_id: "board-1",
+        column_id: "col-implement",
+        stage: "implement",
+        title: "Terminal ticket B",
+        description: "",
+        priority: "high",
+        tags: [],
+        repository: "",
+        execution_status: "idle",
+        column_entered_at: now,
+        archived_at: null,
+        created_at: now,
+        updated_at: now,
+      },
+    ];
+    const { api } = makeInMemoryAPI(tickets);
+    const connectedTicketIds: string[] = [];
+    const transport: TerminalTransport = {
+      connect(ticketId) {
+        connectedTicketIds.push(ticketId);
+        return { sendInput() {}, resize() {}, close() {} };
+      },
+    };
+    const originalScrollIntoView = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
+    const originalMatchMedia = Object.getOwnPropertyDescriptor(window, "matchMedia");
+    const scrollIntoView = vi.fn();
+    const matchMedia = vi.fn().mockReturnValue({ matches: false });
+    Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
+      configurable: true,
+      value: scrollIntoView,
+    });
+    Object.defineProperty(window, "matchMedia", {
+      configurable: true,
+      value: matchMedia,
+    });
+
+    try {
+      render(<App api={api} terminalTransport={transport} />);
+      const designCol = await screen.findByRole("region", { name: "Design" });
+      const implementCol = await screen.findByRole("region", { name: "Implement" });
+
+      await user.click(within(designCol).getByRole("button", { name: /^terminal$/i }));
+      const drawer = await screen.findByRole("region", { name: /interactive terminal/i });
+      expect(within(drawer).getByText("Terminal ticket A")).toBeInTheDocument();
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+      expect(scrollIntoView).toHaveBeenLastCalledWith({
+        behavior: "smooth",
+        block: "start",
+        inline: "nearest",
+      });
+
+      // A repeated click is an explicit scroll request, even though the ticket did not change.
+      await user.click(within(designCol).getByRole("button", { name: /^terminal$/i }));
+      expect(scrollIntoView).toHaveBeenCalledTimes(2);
+
+      matchMedia.mockReturnValue({ matches: true });
+      await user.click(within(designCol).getByRole("button", { name: /^terminal$/i }));
+      expect(scrollIntoView).toHaveBeenLastCalledWith({
+        behavior: "auto",
+        block: "start",
+        inline: "nearest",
+      });
+
+      await user.click(within(implementCol).getByRole("button", { name: /^terminal$/i }));
+      expect(within(drawer).getByText("Terminal ticket B")).toBeInTheDocument();
+      expect(connectedTicketIds.at(-1)).toBe("t-term-b");
+      expect(scrollIntoView).toHaveBeenCalledTimes(4);
+    } finally {
+      if (originalScrollIntoView) {
+        Object.defineProperty(HTMLElement.prototype, "scrollIntoView", originalScrollIntoView);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+      }
+      if (originalMatchMedia) {
+        Object.defineProperty(window, "matchMedia", originalMatchMedia);
+      } else {
+        Reflect.deleteProperty(window, "matchMedia");
+      }
+    }
   });
 
   it("displays coverage badges and Draft PR link, assigns Deploy Target, and shows artifacts in Details and Archive", async () => {

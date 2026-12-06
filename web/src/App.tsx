@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   DndContext,
   PointerSensor,
@@ -253,6 +253,8 @@ export default function App({
   const [deployTargets, setDeployTargets] = useState<DeployTarget[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [terminalTicketId, setTerminalTicketId] = useState<string | null>(null);
+  const [terminalScrollRequest, setTerminalScrollRequest] = useState(0);
+  const terminalDrawerRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -413,6 +415,22 @@ export default function App({
     }
     return null;
   }, [board, terminalTicketId]);
+
+  useEffect(() => {
+    if (terminalScrollRequest === 0) return;
+    const drawer = terminalDrawerRef.current;
+    if (!drawer || typeof drawer.scrollIntoView !== "function") return;
+
+    const prefersReducedMotion =
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    drawer.scrollIntoView({
+      behavior: prefersReducedMotion ? "auto" : "smooth",
+      block: "start",
+      inline: "nearest",
+    });
+  }, [terminalScrollRequest]);
 
   const handleRerunTicket = async (ticket: Ticket) => {
     await api.rerunTicket(ticket.id);
@@ -763,7 +781,10 @@ export default function App({
                   key={column.id}
                   column={column}
                   onSelectTicket={openTicketDetail}
-                  onOpenTerminal={(t) => setTerminalTicketId(t.id)}
+                  onOpenTerminal={(t) => {
+                    setTerminalTicketId(t.id);
+                    setTerminalScrollRequest((request) => request + 1);
+                  }}
                   onOpenSettings={() => setView("settings")}
                 />
               ))}
@@ -775,14 +796,16 @@ export default function App({
       </main>
 
       {view === "board" && terminalTicket && (
-        <TerminalDrawer
-          ticket={terminalTicket}
-          runId={terminalRunId}
-          artifacts={terminalArtifacts}
-          transport={terminalTransport}
-          onRerun={handleRerunTicket}
-          onClose={() => setTerminalTicketId(null)}
-        />
+        <div ref={terminalDrawerRef}>
+          <TerminalDrawer
+            ticket={terminalTicket}
+            runId={terminalRunId}
+            artifacts={terminalArtifacts}
+            transport={terminalTransport}
+            onRerun={handleRerunTicket}
+            onClose={() => setTerminalTicketId(null)}
+          />
+        </div>
       )}
 
       {createOpen && (
