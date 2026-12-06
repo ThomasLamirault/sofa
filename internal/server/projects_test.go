@@ -202,9 +202,10 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 
 	// 3. Link a ticket to the project. Repository inheritance remains, but legacy deploy target IDs are not copied onto new tickets.
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
-		"title":      "Add light theme",
-		"priority":   "high",
-		"project_id": proj.ID,
+		"title":            "Add light theme",
+		"priority":         "high",
+		"project_id":       proj.ID,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("create ticket with project_id: %d %s", code, raw)

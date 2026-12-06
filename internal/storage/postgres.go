@@ -306,17 +306,12 @@ func (s *Store) CreateTicket(ctx context.Context, in board.CreateTicketInput) (b
 		return board.Ticket{}, err
 	}
 
-	var deployTargetID *string
-	if in.DeployTargetID != nil && *in.DeployTargetID != "" {
-		deployTargetID = in.DeployTargetID
-	}
-
 	var newID string
 	err = s.pool.QueryRow(ctx,
-		`INSERT INTO tickets (board_id, column_id, title, description, priority, tags, project_id, repository, deploy_target_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+		`INSERT INTO tickets (board_id, column_id, title, description, priority, tags, project_id, repository)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 		 RETURNING id`,
-		boardID, draftColID, in.Title, in.Description, string(in.Priority), tagsRaw, projectID, in.Repository, deployTargetID,
+		boardID, draftColID, in.Title, in.Description, string(in.Priority), tagsRaw, projectID, in.Repository,
 	).Scan(&newID)
 	if err != nil {
 		return board.Ticket{}, fmt.Errorf("insert ticket: %w", err)
@@ -396,16 +391,6 @@ func (s *Store) UpdateTicket(ctx context.Context, id string, in board.UpdateTick
 	if in.Repository != nil {
 		cur.Repository = *in.Repository
 	}
-	if in.ClearDeploy {
-		cur.DeployTargetID = nil
-	} else if in.DeployTargetID != nil {
-		if *in.DeployTargetID == "" {
-			cur.DeployTargetID = nil
-		} else {
-			cur.DeployTargetID = in.DeployTargetID
-		}
-	}
-
 	tagsRaw, err := json.Marshal(cur.Tags)
 	if err != nil {
 		return board.Ticket{}, err
@@ -413,9 +398,9 @@ func (s *Store) UpdateTicket(ctx context.Context, id string, in board.UpdateTick
 
 	_, err = s.pool.Exec(ctx,
 		`UPDATE tickets
-		 SET title = $2, description = $3, priority = $4, tags = $5, project_id = $6, repository = $7, deploy_target_id = $8, updated_at = now()
+		 SET title = $2, description = $3, priority = $4, tags = $5, project_id = $6, repository = $7, updated_at = now()
 		 WHERE id = $1`,
-		id, cur.Title, cur.Description, string(cur.Priority), tagsRaw, cur.ProjectID, cur.Repository, cur.DeployTargetID,
+		id, cur.Title, cur.Description, string(cur.Priority), tagsRaw, cur.ProjectID, cur.Repository,
 	)
 	if err != nil {
 		return board.Ticket{}, fmt.Errorf("update ticket: %w", err)

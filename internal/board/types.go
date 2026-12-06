@@ -70,25 +70,22 @@ func (p Priority) Valid() bool {
 }
 
 type CreateTicketInput struct {
-	Title          string   `json:"title"`
-	Description    string   `json:"description"`
-	Priority       Priority `json:"priority"`
-	Tags           []string `json:"tags"`
-	ProjectID      *string  `json:"project_id"`
-	Repository     string   `json:"repository"`
-	DeployTargetID *string  `json:"deploy_target_id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Priority    Priority `json:"priority"`
+	Tags        []string `json:"tags"`
+	ProjectID   *string  `json:"project_id"`
+	Repository  string   `json:"repository"`
 }
 
 type UpdateTicketInput struct {
-	Title          *string   `json:"title"`
-	Description    *string   `json:"description"`
-	Priority       *Priority `json:"priority"`
-	Tags           *[]string `json:"tags"`
-	ProjectID      *string   `json:"project_id"`
-	ClearProject   bool      `json:"clear_project"`
-	Repository     *string   `json:"repository"`
-	DeployTargetID *string   `json:"deploy_target_id"`
-	ClearDeploy    bool      `json:"clear_deploy_target"`
+	Title        *string   `json:"title"`
+	Description  *string   `json:"description"`
+	Priority     *Priority `json:"priority"`
+	Tags         *[]string `json:"tags"`
+	ProjectID    *string   `json:"project_id"`
+	ClearProject bool      `json:"clear_project"`
+	Repository   *string   `json:"repository"`
 }
 
 func (in *UpdateTicketInput) NormalizeAndValidate() error {
@@ -228,7 +225,6 @@ type AgentProfileInput struct {
 	SystemPrompt     string   `json:"system_prompt"`
 	SelectedSkills   []string `json:"selected_skills"`
 	AllowedSecrets   []string `json:"allowed_secrets"`
-	DeployTargetID   *string  `json:"deploy_target_id"`
 }
 
 func (in *AgentProfileInput) NormalizeAndValidate() error {
@@ -244,31 +240,21 @@ func (in *AgentProfileInput) NormalizeAndValidate() error {
 	}
 	in.SelectedSkills = normalizeTags(in.SelectedSkills)
 	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
-	if in.DeployTargetID != nil {
-		trimmed := strings.TrimSpace(*in.DeployTargetID)
-		if trimmed == "" {
-			in.DeployTargetID = nil
-		} else {
-			in.DeployTargetID = &trimmed
-		}
-	}
 	return nil
 }
 
 type UpdateAgentProfileInput struct {
-	Name              *string   `json:"name"`
-	RunnerType        *string   `json:"runner_type"`
-	Provider          *string   `json:"provider"`
-	Model             *string   `json:"model"`
-	BaseURL           *string   `json:"base_url"`
-	APIKeySecretName  *string   `json:"api_key_secret_name"`
-	ThinkingLevel     *string   `json:"thinking_level"`
-	TokenBudget       *int      `json:"token_budget"`
-	SystemPrompt      *string   `json:"system_prompt"`
-	SelectedSkills    *[]string `json:"selected_skills"`
-	AllowedSecrets    *[]string `json:"allowed_secrets"`
-	DeployTargetID    *string   `json:"deploy_target_id"`
-	ClearDeployTarget bool      `json:"clear_deploy_target"`
+	Name             *string   `json:"name"`
+	RunnerType       *string   `json:"runner_type"`
+	Provider         *string   `json:"provider"`
+	Model            *string   `json:"model"`
+	BaseURL          *string   `json:"base_url"`
+	APIKeySecretName *string   `json:"api_key_secret_name"`
+	ThinkingLevel    *string   `json:"thinking_level"`
+	TokenBudget      *int      `json:"token_budget"`
+	SystemPrompt     *string   `json:"system_prompt"`
+	SelectedSkills   *[]string `json:"selected_skills"`
+	AllowedSecrets   *[]string `json:"allowed_secrets"`
 }
 
 type DeployTargetType string

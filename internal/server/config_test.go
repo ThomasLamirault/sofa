@@ -260,7 +260,7 @@ func TestSkillLibraryScanAndOllamaModelDiscovery(t *testing.T) {
 	}
 }
 
-func TestAgentProfilesDeployTargetsAndColumnAssignment(t *testing.T) {
+func TestAgentProfilesAndProjectDeploymentConfiguration(t *testing.T) {
 	srv := openTestServer(t)
 
 	doJSON := func(method, path string, payload any) (int, []byte) {
@@ -506,11 +506,11 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &prof)
-	if prof.DeployTargetID == nil || *prof.DeployTargetID != dt.ID {
-		t.Fatalf("expected deploy_target_id=%q on profile, got %s", dt.ID, raw)
+	if prof.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on profile create, got %s", raw)
 	}
 
-	// 3. Assign profile to Deploy column and run a ticket without any ticket target override
+	// 3. Assign profile to Deploy and prove a legacy ticket target cannot override the project.
 	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
 	var b struct {
 		Columns []struct {
@@ -533,16 +533,29 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
-		"title":      "Deploy using project config",
-		"project_id": project.ID,
+		"title":            "Deploy using project config",
+		"project_id":       project.ID,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("create ticket: %d %s", code, raw)
 	}
 	var tk struct {
-		ID string `json:"id"`
+		ID             string  `json:"id"`
+		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &tk)
+	if tk.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on ticket create, got %s", raw)
+	}
+	code, raw = doJSON(http.MethodPatch, "/api/tickets/"+tk.ID, map[string]any{"deploy_target_id": dt.ID})
+	if code != http.StatusOK {
+		t.Fatalf("patch ticket with legacy deploy_target_id: %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &tk)
+	if tk.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on ticket update, got %s", raw)
+	}
 
 	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/move", map[string]any{"stage": "deploy"})
 	if code != http.StatusOK {
@@ -565,19 +578,19 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		time.Sleep(40 * time.Millisecond)
 	}
 
-	// 4. Historical profile target references remain editable for compatibility.
+	// 4. Updating with the legacy field does not create a profile association.
 	code, raw = doJSON(http.MethodPatch, "/api/agent-profiles/"+prof.ID, map[string]any{
-		"clear_deploy_target": true,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusOK {
-		t.Fatalf("clear deploy_target_id: %d %s", code, raw)
+		t.Fatalf("patch profile with legacy deploy_target_id: %d %s", code, raw)
 	}
 	var updated struct {
 		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &updated)
 	if updated.DeployTargetID != nil {
-		t.Fatalf("expected deploy_target_id cleared, got %s", raw)
+		t.Fatalf("legacy deploy_target_id should be ignored on profile update, got %s", raw)
 	}
 
 	// A project without deployment configuration fails before invoking the runner.
