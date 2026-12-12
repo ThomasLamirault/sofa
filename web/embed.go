@@ -5,9 +5,9 @@ import (
 	"io/fs"
 )
 
-//go:embed all:dist
-var distFS embed.FS
+//go:embed all:bundle
+var bundleFS embed.FS
 
 func FS() (fs.FS, error) {
-	return fs.Sub(distFS, "dist")
+	return fs.Sub(bundleFS, "bundle")
 }

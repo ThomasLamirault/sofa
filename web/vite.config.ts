@@ -14,6 +14,9 @@ export default defineConfig({
       },
     },
   },
+  build: {
+    outDir: "bundle",
+  },
   test: {
     environment: "jsdom",
     setupFiles: "./src/test/setup.ts",

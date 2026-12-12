@@ -16,7 +16,7 @@ infra-status:
 	$(COMPOSE) ps
 
 test-go:
-	test -f web/dist/.gitkeep
+	test -f web/bundle/.gitkeep
 	SOFA_TEST_DATABASE_URL="$(SOFA_TEST_DATABASE_URL)" go test -v -race ./...
 
 test-web:

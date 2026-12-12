@@ -9,7 +9,8 @@
 # Frontend
 web/node_modules/
 web/dist/*
-!web/dist/.gitkeep
+web/bundle/*
+!web/bundle/.gitkeep
 web/.vite/
 tools/laya-gate/node_modules/
 *.tsbuildinfo

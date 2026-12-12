@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build && node scripts/ensure-dist-placeholder.mjs",
+    "build": "tsc -b && vite build && node scripts/ensure-bundle-placeholder.mjs",
     "test": "vitest"
   },
   "dependencies": {

@@ -1,1 +1,0 @@
-# Keep this directory available for Go's //go:embed all:dist on a clean checkout.

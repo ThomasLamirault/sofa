@@ -1,0 +1,1 @@
+# Keep this directory available for Go's //go:embed all:bundle on a clean checkout.
