@@ -365,13 +365,12 @@ func (s *Server) handleCreateBugTicket(w http.ResponseWriter, r *http.Request) {
 
 	tags := append([]string{"bug"}, body.Tags...)
 	created, err := s.store.CreateTicket(r.Context(), board.CreateTicketInput{
-		Title:          title,
-		Description:    description,
-		Priority:       priority,
-		Tags:           tags,
-		ProjectID:      parent.ProjectID,
-		Repository:     parent.Repository,
-		DeployTargetID: parent.DeployTargetID,
+		Title:       title,
+		Description: description,
+		Priority:    priority,
+		Tags:        tags,
+		ProjectID:   parent.ProjectID,
+		Repository:  parent.Repository,
 	})
 	if err != nil {
 		writeStoreError(w, err)

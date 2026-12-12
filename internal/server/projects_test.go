@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
@@ -188,11 +188,12 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("GET /api/projects leaked raw secret value: %s", listRaw)
 	}
 
-	// 3. Create Ticket linked to Project without specifying repository or deploy_target -> inherits both!
+	// 3. Link a ticket to the project. Repository inheritance remains, but legacy deploy target IDs are not copied onto new tickets.
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
-		"title":      "Add light theme",
-		"priority":   "high",
-		"project_id": proj.ID,
+		"title":            "Add light theme",
+		"priority":         "high",
+		"project_id":       proj.ID,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("create ticket with project_id: %d %s", code, raw)
@@ -211,8 +212,8 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if ticket.Repository != localRepo {
 		t.Fatalf("expected ticket to inherit project repository %q, got %q", localRepo, ticket.Repository)
 	}
-	if ticket.DeployTargetID == nil || *ticket.DeployTargetID != dt.ID {
-		t.Fatalf("expected ticket to inherit project deploy target %q, got %+v", dt.ID, ticket.DeployTargetID)
+	if ticket.DeployTargetID != nil {
+		t.Fatalf("new ticket unexpectedly inherited a legacy deploy target ID: %+v", ticket.DeployTargetID)
 	}
 
 	// Filter board by project_id
@@ -242,12 +243,11 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 
 	// The rerun response identifies the run synchronously, but the fake agent's
 	// ready event is persisted asynchronously. Wait for that exact run rather
-	// than accepting any ready run, and allow for slower -race/Postgres runs.
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	// than accepting any ready run.
+	waitForTestCondition(t, "project ticket run ready", func() (bool, string) {
 		code, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/runs", nil)
 		if code != http.StatusOK {
-			t.Fatalf("list ticket runs returned %d: %s", code, runsRaw)
+			return false, fmt.Sprintf("list ticket runs returned %d: %s", code, runsRaw)
 		}
 		var runs []struct {
 			ID           string `json:"id"`
@@ -255,29 +255,19 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 			ErrorMessage string `json:"error_message"`
 		}
 		if err := json.Unmarshal(runsRaw, &runs); err != nil {
-			t.Fatalf("decode ticket runs: %v (%s)", err, runsRaw)
+			return false, fmt.Sprintf("decode ticket runs: %v (%s)", err, runsRaw)
 		}
-		ready := false
 		for _, run := range runs {
 			if run.ID != runResp.ID {
 				continue
 			}
-			switch run.Status {
-			case "ready":
-				ready = true
-			case "failed", "cancelled":
-				t.Fatalf("run %s ended with status %s: %s", run.ID, run.Status, run.ErrorMessage)
+			if run.Status == "failed" || run.Status == "cancelled" {
+				return false, fmt.Sprintf("run %s ended with status %s: %s", run.ID, run.Status, run.ErrorMessage)
 			}
-			break
+			return run.Status == "ready", string(runsRaw)
 		}
-		if ready {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for run %s to become ready: %s", runResp.ID, runsRaw)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		return false, string(runsRaw)
+	})
 
 	argsBytes, err := os.ReadFile(capturedArgs)
 	if err != nil {

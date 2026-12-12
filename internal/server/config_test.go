@@ -3,15 +3,14 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"syscall"
 	"testing"
-	"time"
 
-	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/vault"
@@ -283,7 +282,7 @@ func TestSkillLibraryScanAndOllamaModelDiscovery(t *testing.T) {
 	}
 }
 
-func TestAgentProfilesDeployTargetsAndColumnAssignment(t *testing.T) {
+func TestAgentProfilesAndProjectDeploymentConfiguration(t *testing.T) {
 	srv := openTestServer(t)
 
 	doJSON := func(method, path string, payload any) (int, []byte) {
@@ -483,7 +482,28 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 	_ = json.Unmarshal(raw, &dt)
 
-	// 2. Create Agent Profile referencing that Deploy Target
+	// Configure deployment on the project; the legacy target remains only as historical test data.
+	code, raw = doJSON(http.MethodPost, "/api/projects", map[string]any{
+		"name":       "deploy-project",
+		"repository": "",
+		"deployment_config": map[string]any{
+			"target_type":     "ssh",
+			"config":          map[string]any{"host": "10.0.0.5", "user": "deploy"},
+			"instructions":    "Deploy via docker compose up -d",
+			"allowed_secrets": []string{},
+			// Confirmation is covered in deploy_confirmation_test.go.
+			"require_confirmation": false,
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create project deployment config: %d %s", code, raw)
+	}
+	var project struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &project)
+
+	// 2. Create Agent Profile; its historical target assignment is not used by Deploy.
 	code, raw = doJSON(http.MethodPost, "/api/agent-profiles", map[string]any{
 		"name":             "Deployer-Bot",
 		"provider":         "github-copilot",
@@ -498,11 +518,11 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &prof)
-	if prof.DeployTargetID == nil || *prof.DeployTargetID != dt.ID {
-		t.Fatalf("expected deploy_target_id=%q on profile, got %s", dt.ID, raw)
+	if prof.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on profile create, got %s", raw)
 	}
 
-	// 3. Assign profile to Deploy column and run a ticket WITHOUT ticket/project deploy_target_id
+	// 3. Assign profile to Deploy and prove a legacy ticket target cannot override the project.
 	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
 	var b struct {
 		Columns []struct {
@@ -511,13 +531,10 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		} `json:"columns"`
 	}
 	_ = json.Unmarshal(boardRaw, &b)
-	var deployColID, implementColID string
+	var deployColID string
 	for _, c := range b.Columns {
 		if c.Stage == "deploy" {
 			deployColID = c.ID
-		}
-		if c.Stage == "implement" {
-			implementColID = c.ID
 		}
 	}
 	code, raw = doJSON(http.MethodPatch, "/api/columns/"+deployColID, map[string]any{
@@ -528,15 +545,29 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
-		"title": "Deploy using profile target",
+		"title":            "Deploy using project config",
+		"project_id":       project.ID,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("create ticket: %d %s", code, raw)
 	}
 	var tk struct {
-		ID string `json:"id"`
+		ID             string  `json:"id"`
+		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &tk)
+	if tk.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on ticket create, got %s", raw)
+	}
+	code, raw = doJSON(http.MethodPatch, "/api/tickets/"+tk.ID, map[string]any{"deploy_target_id": dt.ID})
+	if code != http.StatusOK {
+		t.Fatalf("patch ticket with legacy deploy_target_id: %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &tk)
+	if tk.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on ticket update, got %s", raw)
+	}
 
 	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/move", map[string]any{"stage": "deploy"})
 	if code != http.StatusOK {
@@ -547,125 +578,58 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("rerun deploy: %d %s", code, raw)
 	}
 
-	// The confirmation-enabled Deploy run must pause before launching the agent.
-	var pendingRun struct {
-		ID string `json:"id"`
-	}
-	deadline := time.Now().Add(4 * time.Second)
-	for {
-		code, raw = doJSON(http.MethodGet, "/api/tickets/"+tk.ID+"/runs", nil)
-		var runs []struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
+	waitForTestCondition(t, "profile deploy target runtime injection", func() (bool, string) {
+		b, err := os.ReadFile(envDump)
+		if err != nil {
+			return false, fmt.Sprintf("environment dump not written: %v", err)
 		}
-		_ = json.Unmarshal(raw, &runs)
-		if len(runs) > 0 && runs[0].Status == string(board.StatusWaitingInput) {
-			pendingRun.ID = runs[0].ID
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("Deploy run did not wait for human confirmation (HTTP %d): %s", code, raw)
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-	if _, err := os.Stat(envDump); !os.IsNotExist(err) {
-		t.Fatalf("deployment agent executed before approval; env dump error=%v", err)
-	}
-	code, raw = doJSON(http.MethodPost, "/api/runs/"+pendingRun.ID+"/confirmation", map[string]bool{"approved": true})
-	if code != http.StatusAccepted {
-		t.Fatalf("approve deploy run: %d %s", code, raw)
-	}
-
-	deadline = time.Now().Add(4 * time.Second)
-	for {
-		if b, err := os.ReadFile(envDump); err == nil && bytes.Contains(b, []byte("TARGET=staging-ssh")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5")) {
-			break
-		}
-		if time.Now().After(deadline) {
-			b, _ := os.ReadFile(envDump)
-			t.Fatalf("expected profile deploy target env and prompt injected, got:\n%s", string(b))
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-
-	// A confirmation-required target attached to an Agent Profile must also gate
-	// runs outside Deploy; the agent must not start with deployment credentials
-	// until a human records approval.
-	if err := os.Remove(envDump); err != nil {
-		t.Fatalf("remove first run env dump: %v", err)
-	}
-	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
-		"title": "Implement with profile deployment target",
+		ready := bytes.Contains(b, []byte("TARGET=deploy-project")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5"))
+		return ready, string(b)
 	})
-	if code != http.StatusCreated {
-		t.Fatalf("create implement ticket: %d %s", code, raw)
-	}
-	var implementTicket struct {
-		ID string `json:"id"`
-	}
-	_ = json.Unmarshal(raw, &implementTicket)
-	code, raw = doJSON(http.MethodPost, "/api/tickets/"+implementTicket.ID+"/move", map[string]string{"stage": "implement"})
-	if code != http.StatusOK {
-		t.Fatalf("move to implement: %d %s", code, raw)
-	}
-	code, raw = doJSON(http.MethodPatch, "/api/columns/"+implementColID, map[string]any{"agent_profile_id": prof.ID})
-	if code != http.StatusOK {
-		t.Fatalf("assign profile to implement column: %d %s", code, raw)
-	}
-	code, raw = doJSON(http.MethodPost, "/api/tickets/"+implementTicket.ID+"/rerun", nil)
-	if code != http.StatusAccepted {
-		t.Fatalf("rerun implement ticket: %d %s", code, raw)
-	}
 
-	var implementRunID string
-	deadline = time.Now().Add(4 * time.Second)
-	for {
-		code, raw = doJSON(http.MethodGet, "/api/tickets/"+implementTicket.ID+"/runs", nil)
-		var runs []struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
-		}
-		_ = json.Unmarshal(raw, &runs)
-		if len(runs) > 0 && runs[0].Status == string(board.StatusWaitingInput) {
-			implementRunID = runs[0].ID
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("non-Deploy run did not wait for human confirmation (HTTP %d): %s", code, raw)
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-	if _, err := os.Stat(envDump); !os.IsNotExist(err) {
-		t.Fatalf("non-Deploy agent executed before approval; env dump error=%v", err)
-	}
-	code, raw = doJSON(http.MethodPost, "/api/runs/"+implementRunID+"/confirmation", map[string]bool{"approved": true})
-	if code != http.StatusAccepted {
-		t.Fatalf("approve non-Deploy run: %d %s", code, raw)
-	}
-	deadline = time.Now().Add(4 * time.Second)
-	for {
-		if b, err := os.ReadFile(envDump); err == nil && bytes.Contains(b, []byte("TARGET=staging-ssh")) {
-			break
-		}
-		if time.Now().After(deadline) {
-			b, _ := os.ReadFile(envDump)
-			t.Fatalf("expected non-Deploy agent to start after approval, got:\n%s", string(b))
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
-
-	// 4. Clear deploy_target_id via PATCH
+	// 4. Updating with the legacy field does not create a profile association.
 	code, raw = doJSON(http.MethodPatch, "/api/agent-profiles/"+prof.ID, map[string]any{
-		"clear_deploy_target": true,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusOK {
-		t.Fatalf("clear deploy_target_id: %d %s", code, raw)
+		t.Fatalf("patch profile with legacy deploy_target_id: %d %s", code, raw)
 	}
 	var updated struct {
 		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &updated)
 	if updated.DeployTargetID != nil {
-		t.Fatalf("expected deploy_target_id cleared, got %s", raw)
+		t.Fatalf("legacy deploy_target_id should be ignored on profile update, got %s", raw)
+	}
+
+	// A project without deployment configuration fails before invoking the runner.
+	code, raw = doJSON(http.MethodPost, "/api/projects", map[string]any{"name": "unconfigured-project"})
+	if code != http.StatusCreated {
+		t.Fatalf("create project without deployment config: %d %s", code, raw)
+	}
+	var unconfigured struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &unconfigured)
+	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
+		"title":      "Deploy without project config",
+		"project_id": unconfigured.ID,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create ticket for unconfigured project: %d %s", code, raw)
+	}
+	var missingConfigTicket struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &missingConfigTicket)
+	_, _ = doJSON(http.MethodPost, "/api/tickets/"+missingConfigTicket.ID+"/move", map[string]any{"stage": "deploy"})
+	before, _ := os.ReadFile(envDump)
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+missingConfigTicket.ID+"/rerun", nil)
+	if code != http.StatusInternalServerError || !bytes.Contains(raw, []byte("deployment is not configured for this project")) {
+		t.Fatalf("expected explicit missing deployment config error, got %d %s", code, raw)
+	}
+	after, _ := os.ReadFile(envDump)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("runner executed despite missing deployment config: %s", after)
 	}
 }
