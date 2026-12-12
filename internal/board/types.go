@@ -70,25 +70,22 @@ func (p Priority) Valid() bool {
 }
 
 type CreateTicketInput struct {
-	Title          string   `json:"title"`
-	Description    string   `json:"description"`
-	Priority       Priority `json:"priority"`
-	Tags           []string `json:"tags"`
-	ProjectID      *string  `json:"project_id"`
-	Repository     string   `json:"repository"`
-	DeployTargetID *string  `json:"deploy_target_id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Priority    Priority `json:"priority"`
+	Tags        []string `json:"tags"`
+	ProjectID   *string  `json:"project_id"`
+	Repository  string   `json:"repository"`
 }
 
 type UpdateTicketInput struct {
-	Title          *string   `json:"title"`
-	Description    *string   `json:"description"`
-	Priority       *Priority `json:"priority"`
-	Tags           *[]string `json:"tags"`
-	ProjectID      *string   `json:"project_id"`
-	ClearProject   bool      `json:"clear_project"`
-	Repository     *string   `json:"repository"`
-	DeployTargetID *string   `json:"deploy_target_id"`
-	ClearDeploy    bool      `json:"clear_deploy_target"`
+	Title        *string   `json:"title"`
+	Description  *string   `json:"description"`
+	Priority     *Priority `json:"priority"`
+	Tags         *[]string `json:"tags"`
+	ProjectID    *string   `json:"project_id"`
+	ClearProject bool      `json:"clear_project"`
+	Repository   *string   `json:"repository"`
 }
 
 func (in *UpdateTicketInput) NormalizeAndValidate() error {
@@ -228,7 +225,6 @@ type AgentProfileInput struct {
 	SystemPrompt     string   `json:"system_prompt"`
 	SelectedSkills   []string `json:"selected_skills"`
 	AllowedSecrets   []string `json:"allowed_secrets"`
-	DeployTargetID   *string  `json:"deploy_target_id"`
 }
 
 func (in *AgentProfileInput) NormalizeAndValidate() error {
@@ -244,31 +240,21 @@ func (in *AgentProfileInput) NormalizeAndValidate() error {
 	}
 	in.SelectedSkills = normalizeTags(in.SelectedSkills)
 	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
-	if in.DeployTargetID != nil {
-		trimmed := strings.TrimSpace(*in.DeployTargetID)
-		if trimmed == "" {
-			in.DeployTargetID = nil
-		} else {
-			in.DeployTargetID = &trimmed
-		}
-	}
 	return nil
 }
 
 type UpdateAgentProfileInput struct {
-	Name              *string   `json:"name"`
-	RunnerType        *string   `json:"runner_type"`
-	Provider          *string   `json:"provider"`
-	Model             *string   `json:"model"`
-	BaseURL           *string   `json:"base_url"`
-	APIKeySecretName  *string   `json:"api_key_secret_name"`
-	ThinkingLevel     *string   `json:"thinking_level"`
-	TokenBudget       *int      `json:"token_budget"`
-	SystemPrompt      *string   `json:"system_prompt"`
-	SelectedSkills    *[]string `json:"selected_skills"`
-	AllowedSecrets    *[]string `json:"allowed_secrets"`
-	DeployTargetID    *string   `json:"deploy_target_id"`
-	ClearDeployTarget bool      `json:"clear_deploy_target"`
+	Name             *string   `json:"name"`
+	RunnerType       *string   `json:"runner_type"`
+	Provider         *string   `json:"provider"`
+	Model            *string   `json:"model"`
+	BaseURL          *string   `json:"base_url"`
+	APIKeySecretName *string   `json:"api_key_secret_name"`
+	ThinkingLevel    *string   `json:"thinking_level"`
+	TokenBudget      *int      `json:"token_budget"`
+	SystemPrompt     *string   `json:"system_prompt"`
+	SelectedSkills   *[]string `json:"selected_skills"`
+	AllowedSecrets   *[]string `json:"allowed_secrets"`
 }
 
 type DeployTargetType string
@@ -429,12 +415,40 @@ type GateDecision struct {
 	CreatedAt  time.Time          `json:"created_at"`
 }
 
+type ProjectDeploymentConfig struct {
+	TargetType          DeployTargetType `json:"target_type"`
+	Config              map[string]any   `json:"config"`
+	Instructions        string           `json:"instructions"`
+	RequireConfirmation *bool            `json:"require_confirmation"`
+	AllowedSecrets      []string         `json:"allowed_secrets"`
+}
+
+func (c *ProjectDeploymentConfig) NormalizeAndValidate() error {
+	if c == nil {
+		return nil
+	}
+	if !c.TargetType.Valid() {
+		return ErrInvalidInput
+	}
+	if c.Config == nil {
+		c.Config = map[string]any{}
+	}
+	c.Instructions = strings.TrimSpace(c.Instructions)
+	c.AllowedSecrets = normalizeTags(c.AllowedSecrets)
+	if c.RequireConfirmation == nil {
+		required := true
+		c.RequireConfirmation = &required
+	}
+	return nil
+}
+
 type Project struct {
 	ID                    string                   `json:"id"`
 	Name                  string                   `json:"name"`
 	Description           string                   `json:"description"`
 	Repository            string                   `json:"repository"`
 	DefaultDeployTargetID *string                  `json:"default_deploy_target_id,omitempty"`
+	DeploymentConfig      *ProjectDeploymentConfig `json:"deployment_config,omitempty"`
 	VariableNames         []string                 `json:"variable_names"`
 	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
 	CreatedAt             time.Time                `json:"created_at"`
@@ -446,6 +460,7 @@ type ProjectInput struct {
 	Description           string                   `json:"description"`
 	Repository            string                   `json:"repository"`
 	DefaultDeployTargetID *string                  `json:"default_deploy_target_id"`
+	DeploymentConfig      *ProjectDeploymentConfig `json:"deployment_config"`
 	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
 }
 
@@ -458,6 +473,9 @@ func (in *ProjectInput) NormalizeAndValidate() error {
 	}
 	if in.DefaultDeployTargetID != nil && strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
 		in.DefaultDeployTargetID = nil
+	}
+	if err := in.DeploymentConfig.NormalizeAndValidate(); err != nil {
+		return err
 	}
 	normGates, err := NormalizeTransitionGates(in.TransitionGates)
 	if err != nil {
@@ -473,6 +491,8 @@ type UpdateProjectInput struct {
 	Repository            *string                   `json:"repository"`
 	DefaultDeployTargetID *string                   `json:"default_deploy_target_id"`
 	ClearDeployTarget     bool                      `json:"clear_deploy_target"`
+	DeploymentConfig      *ProjectDeploymentConfig  `json:"deployment_config"`
+	ClearDeployment       bool                      `json:"clear_deployment"`
 	TransitionGates       *map[Stage]TransitionGate `json:"transition_gates"`
 }
 

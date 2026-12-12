@@ -19,7 +19,6 @@ import type {
   Board,
   BoardFilter,
   Column,
-  DeployTarget,
   ExecutionStatus,
   GateDecision,
   Priority,
@@ -250,7 +249,6 @@ export default function App({
   const [view, setView] = useState<"board" | "projects" | "archive" | "settings">("board");
   const [archivedTickets, setArchivedTickets] = useState<Ticket[]>([]);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
-  const [deployTargets, setDeployTargets] = useState<DeployTarget[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [terminalTicketId, setTerminalTicketId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -268,7 +266,6 @@ export default function App({
   const [priority, setPriority] = useState<Priority>("medium");
   const [createProjectId, setCreateProjectId] = useState("");
   const [tagsText, setTagsText] = useState("");
-  const [createDeployTargetId, setCreateDeployTargetId] = useState("");
 
   // Selected ticket detail modal
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
@@ -282,7 +279,6 @@ export default function App({
   const [editPriority, setEditPriority] = useState<Priority>("medium");
   const [editProjectId, setEditProjectId] = useState("");
   const [editTagsText, setEditTagsText] = useState("");
-  const [editDeployTargetId, setEditDeployTargetId] = useState("");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -325,14 +321,6 @@ export default function App({
     }
   }, [api]);
 
-  const refreshDeployTargets = useCallback(async () => {
-    try {
-      setDeployTargets(await api.listDeployTargets());
-    } catch {
-      // Ignore if endpoint unavailable
-    }
-  }, [api]);
-
   const refreshProjects = useCallback(async () => {
     try {
       setProjects(await api.listProjects());
@@ -347,9 +335,8 @@ export default function App({
 
   useEffect(() => {
     void refreshVaultStatus();
-    void refreshDeployTargets();
     void refreshProjects();
-  }, [refreshVaultStatus, refreshDeployTargets, refreshProjects]);
+  }, [refreshVaultStatus, refreshProjects]);
 
   useEffect(() => {
     if (view === "archive") {
@@ -383,7 +370,6 @@ export default function App({
     setEditPriority(ticket.priority);
     setEditProjectId(ticket.project_id ?? "");
     setEditTagsText(ticket.tags.join(", "));
-    setEditDeployTargetId(ticket.deploy_target_id ?? "");
     setSelectedArtifacts([]);
     setSelectedRuns([]);
     setSelectedDecisions([]);
@@ -431,10 +417,6 @@ export default function App({
 
   const handleSelectCreateProject = (projectId: string) => {
     setCreateProjectId(projectId);
-    const proj = projects.find((p) => p.id === projectId);
-    if (proj?.default_deploy_target_id && !createDeployTargetId) {
-      setCreateDeployTargetId(proj.default_deploy_target_id);
-    }
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -449,14 +431,12 @@ export default function App({
       priority,
       project_id: createProjectId || undefined,
       tags,
-      deploy_target_id: createDeployTargetId || undefined,
     });
     setTitle("");
     setDescription("");
     setPriority("medium");
     setCreateProjectId("");
     setTagsText("");
-    setCreateDeployTargetId("");
     setCreateOpen(false);
     await refreshBoard();
   };
@@ -475,8 +455,6 @@ export default function App({
       project_id: editProjectId || undefined,
       clear_project: !editProjectId,
       tags,
-      deploy_target_id: editDeployTargetId || undefined,
-      clear_deploy_target: !editDeployTargetId,
     });
     setSelectedTicket(updated);
     await refreshBoard();
@@ -670,7 +648,6 @@ export default function App({
         {view === "projects" ? (
           <ProjectsPanel
             api={api}
-            deployTargets={deployTargets}
             vaultStatus={vaultStatus}
             onProjectsChanged={async () => {
               await refreshProjects();
@@ -882,26 +859,6 @@ export default function App({
                   ))}
                 </select>
               </div>
-              {deployTargets.length > 0 && (
-                <div>
-                  <label htmlFor="ticket-deploy-target" className="block text-xs font-medium text-slate-300">
-                    Deploy Target
-                  </label>
-                  <select
-                    id="ticket-deploy-target"
-                    value={createDeployTargetId}
-                    onChange={(e) => setCreateDeployTargetId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="">None</option>
-                    {deployTargets.map((dt) => (
-                      <option key={dt.id} value={dt.id}>
-                        {dt.name} ({dt.target_type})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1036,24 +993,6 @@ export default function App({
                     className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
                   />
                 </div>
-              </div>
-              <div>
-                <label htmlFor="edit-deploy-target" className="block text-xs font-medium text-slate-300">
-                  Deploy Target
-                </label>
-                <select
-                  id="edit-deploy-target"
-                  value={editDeployTargetId}
-                  onChange={(e) => setEditDeployTargetId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                >
-                  <option value="">None</option>
-                  {deployTargets.map((dt) => (
-                    <option key={dt.id} value={dt.id}>
-                      {dt.name} ({dt.target_type})
-                    </option>
-                  ))}
-                </select>
               </div>
               {selectedRuns.length > 0 && (
                 <div className="space-y-1.5 border-t border-slate-800 pt-3">
