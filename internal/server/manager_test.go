@@ -450,6 +450,208 @@ printf 'MANAGER_GOT:%s\n' "$reply"
 	}
 }
 
+func TestFactoryManagerSnapshotIncludesDescriptionsRecentCommitsAndDetectsMergedActiveTicket(t *testing.T) {
+	ctx := context.Background()
+	store := openIsolatedTestStore(t)
+
+	repoDir := initTestGitRepo(t)
+	dataDir := t.TempDir()
+	wsMgr := workspace.NewManager(dataDir)
+	orch := &fakeManagerOrchestrator{}
+
+	// Project owns the repository; tickets inherit it without setting Ticket.Repository.
+	proj, err := store.CreateProject(ctx, board.ProjectInput{
+		Name:       "SoFa-Main",
+		Repository: repoDir,
+	})
+	if err != nil {
+		t.Fatalf("create project: %v", err)
+	}
+
+	// 1. Ticket in implement whose branch has a commit that was merged into main via --no-ff.
+	mergedTicket, err := store.CreateTicket(ctx, board.CreateTicketInput{
+		Title:       "Obsolete bug fixed on main",
+		Description: "Actual on old branch: bug in deploy.go line 80. Expected: redacted.",
+		Priority:    board.PriorityHigh,
+		ProjectID:   &proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("create mergedTicket: %v", err)
+	}
+	if _, err := store.MoveTicket(ctx, mergedTicket.ID, board.StageImplement); err != nil {
+		t.Fatalf("move mergedTicket: %v", err)
+	}
+	wsMerged, err := wsMgr.Prepare(ctx, mergedTicket.ID, mergedTicket.Title, repoDir, nil)
+	if err != nil {
+		t.Fatalf("prepare workspace for mergedTicket: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(wsMerged.RepoDir, "fix.txt"), []byte("fixed\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runTestGit(t, wsMerged.RepoDir, "add", "fix.txt")
+	runTestGit(t, wsMerged.RepoDir, "commit", "-m", "fix(deploy): redact secrets")
+	runTestGit(t, repoDir, "merge", "--no-ff", wsMerged.Branch, "-m", "Merge fix into main")
+	if err := store.UpdateTicketDelivery(ctx, mergedTicket.ID, wsMerged.Branch, "", nil); err != nil {
+		t.Fatalf("set branch for mergedTicket: %v", err)
+	}
+
+	// 2. Fresh ticket in design whose branch was just created at main HEAD (0 commits yet) -> must NOT be falsely flagged!
+	freshTicket, err := store.CreateTicket(ctx, board.CreateTicketInput{
+		Title:       "Fresh in-progress ticket",
+		Description: "Work just started in design stage.",
+		Priority:    board.PriorityMedium,
+		ProjectID:   &proj.ID,
+	})
+	if err != nil {
+		t.Fatalf("create freshTicket: %v", err)
+	}
+	if _, err := store.MoveTicket(ctx, freshTicket.ID, board.StageDesign); err != nil {
+		t.Fatalf("move freshTicket: %v", err)
+	}
+	wsFresh, err := wsMgr.Prepare(ctx, freshTicket.ID, freshTicket.Title, repoDir, nil)
+	if err != nil {
+		t.Fatalf("prepare workspace for freshTicket: %v", err)
+	}
+	if err := store.UpdateTicketDelivery(ctx, freshTicket.ID, wsFresh.Branch, "", nil); err != nil {
+		t.Fatalf("set branch for freshTicket: %v", err)
+	}
+
+	// Capture snapshot.json and CLI args passed to the Factory Manager AI agent.
+	binDir := t.TempDir()
+	capturedSnap := filepath.Join(binDir, "snapshot.json")
+	capturedArgs := filepath.Join(binDir, "args.txt")
+	fakePi := filepath.Join(binDir, "fake-pi-manager-snap")
+	script := `#!/bin/sh
+cp "$SOFA_SNAPSHOT_PATH" "` + capturedSnap + `"
+printf '%s\n' "$@" > "` + capturedArgs + `"
+printf '# Audit\nChecked.\n' > "$SOFA_AUDIT_REPORT_PATH"
+curl -s -X POST "$SOFA_BRIDGE_URL" \
+  -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"ready","tokens_in":10,"tokens_out":10}' >/dev/null
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := server.New(server.Config{
+		Store:        store,
+		Runner:       runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
+		Workspaces:   wsMgr,
+		Orchestrator: orch,
+		DataDir:      dataDir,
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	srv.SetBridgeBaseURL(ts.URL)
+
+	prof, err := store.CreateAgentProfile(ctx, board.AgentProfileInput{
+		Name:     "Manager-Snap-Bot",
+		Provider: "anthropic",
+		Model:    "claude-sonnet-4-5",
+	})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	if _, err := store.UpdateFactoryManagerConfig(ctx, board.UpdateFactoryManagerConfigInput{
+		AgentProfileID: &prof.ID,
+	}); err != nil {
+		t.Fatalf("assign manager profile: %v", err)
+	}
+
+	res, err := srv.ExecuteManagerCheck(ctx, orchestrator.RunManagerCheckInput{
+		Trigger: board.ManagerTriggerManual,
+	})
+	if err != nil || res.Status != board.ManagerStatusReady {
+		t.Fatalf("ExecuteManagerCheck failed: res=%+v err=%v", res, err)
+	}
+
+	// Verify snapshot.json contains ticket descriptions, inherited repository, and main recent_commits.
+	rawSnap, err := os.ReadFile(capturedSnap)
+	if err != nil {
+		t.Fatalf("read captured snapshot: %v", err)
+	}
+	var snap struct {
+		ActiveTickets []struct {
+			ID          string `json:"id"`
+			Description string `json:"description"`
+			Repository  string `json:"repository"`
+		} `json:"active_tickets"`
+		Repositories []struct {
+			RecentCommits []struct {
+				SHA     string `json:"sha"`
+				Subject string `json:"subject"`
+			} `json:"recent_commits"`
+		} `json:"repositories"`
+	}
+	if err := json.Unmarshal(rawSnap, &snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	foundDesc := false
+	for _, tk := range snap.ActiveTickets {
+		if tk.ID == mergedTicket.ID {
+			if !strings.Contains(tk.Description, "bug in deploy.go line 80") {
+				t.Fatalf("expected ticket description in snapshot, got %q", tk.Description)
+			}
+			if tk.Repository != repoDir {
+				t.Fatalf("expected ticket snapshot to inherit project repository %q, got %q", repoDir, tk.Repository)
+			}
+			foundDesc = true
+		}
+	}
+	if !foundDesc {
+		t.Fatalf("mergedTicket not found in snapshot")
+	}
+	foundCommit := false
+	for _, repo := range snap.Repositories {
+		for _, c := range repo.RecentCommits {
+			if strings.Contains(c.Subject, "Merge fix into main") {
+				foundCommit = true
+			}
+		}
+	}
+	if !foundCommit {
+		t.Fatalf("expected recent_commits on main to include merge commit, got %+v", snap.Repositories)
+	}
+
+	// Verify prompt tells agent to inspect local_path and avoid false-positive workflow alerts.
+	rawArgs, _ := os.ReadFile(capturedArgs)
+	if !strings.Contains(string(rawArgs), "Do NOT create needs_review proposals solely because an active Ticket has a matching running workflow") {
+		t.Fatalf("expected updated Factory Manager lifecycle guidance in prompt")
+	}
+
+	// Verify deterministic layer created archive_ticket ONLY for mergedTicket (not freshTicket).
+	proposals, err := store.ListManagerProposals(ctx, board.ProposalStatusPending)
+	if err != nil {
+		t.Fatalf("list proposals: %v", err)
+	}
+	if len(proposals) != 1 {
+		t.Fatalf("expected exactly 1 deterministic proposal for merged non-done ticket, got %d: %+v", len(proposals), proposals)
+	}
+	p := proposals[0]
+	if p.Kind != board.ProposalKindArchiveTicket || p.TicketID == nil || *p.TicketID != mergedTicket.ID {
+		t.Fatalf("expected archive_ticket proposal for mergedTicket, got %+v", p)
+	}
+
+	// Approving the proposal archives mergedTicket AND cleans up its worktree + local branch even with empty Ticket.Repository!
+	aResp, err := http.Post(ts.URL+"/api/manager/proposals/"+p.ID+"/approve", "application/json", nil)
+	if err != nil || aResp.StatusCode != http.StatusOK {
+		t.Fatalf("approve proposal failed: resp=%v err=%v", aResp, err)
+	}
+	aResp.Body.Close()
+
+	afterMerged, err := store.GetTicket(ctx, mergedTicket.ID)
+	if err != nil || afterMerged.ArchivedAt == nil {
+		t.Fatalf("expected mergedTicket archived, got %+v err=%v", afterMerged, err)
+	}
+	if branchAfter := runTestGit(t, repoDir, "branch", "--list", wsMerged.Branch); branchAfter != "" {
+		t.Fatalf("expected merged branch %q deleted after approval, still present: %q", wsMerged.Branch, branchAfter)
+	}
+	if _, statErr := os.Stat(wsMerged.RepoDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected merged worktree %s removed after approval", wsMerged.RepoDir)
+	}
+}
+
 func containsString(list []string, target string) bool {
 	for _, s := range list {
 		if s == target {

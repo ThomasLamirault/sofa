@@ -292,16 +292,23 @@ func (s *Server) handleGetManagerRunLog(w http.ResponseWriter, r *http.Request) 
 
 // --- Snapshot Collector (Deterministic Go) ---
 
+type snapshotCommit struct {
+	SHA     string `json:"sha"`
+	Date    string `json:"date,omitempty"`
+	Subject string `json:"subject"`
+}
+
 type snapshotBranch struct {
-	Name         string `json:"name"`
-	SHA          string `json:"sha"`
-	Upstream     string `json:"upstream,omitempty"`
-	CommitDate   string `json:"commit_date,omitempty"`
-	Subject      string `json:"subject,omitempty"`
-	Ahead        int    `json:"ahead"`
-	Behind       int    `json:"behind"`
-	MergedToBase bool   `json:"merged_to_base"`
-	WorktreePath string `json:"worktree_path,omitempty"`
+	Name                 string `json:"name"`
+	SHA                  string `json:"sha"`
+	Upstream             string `json:"upstream,omitempty"`
+	CommitDate           string `json:"commit_date,omitempty"`
+	Subject              string `json:"subject,omitempty"`
+	Ahead                int    `json:"ahead"`
+	Behind               int    `json:"behind"`
+	MergedToBase         bool   `json:"merged_to_base"`
+	MergedViaMergeCommit bool   `json:"merged_via_merge_commit,omitempty"`
+	WorktreePath         string `json:"worktree_path,omitempty"`
 }
 
 type snapshotRepo struct {
@@ -311,6 +318,7 @@ type snapshotRepo struct {
 	Dirty          bool             `json:"dirty"`
 	FetchAttempted bool             `json:"fetch_attempted"`
 	FetchError     string           `json:"fetch_error,omitempty"`
+	RecentCommits  []snapshotCommit `json:"recent_commits,omitempty"`
 	Branches       []snapshotBranch `json:"branches"`
 	Worktrees      []snapshotWT     `json:"worktrees"`
 }
@@ -324,6 +332,7 @@ type snapshotWT struct {
 type snapshotTicket struct {
 	ID              string                `json:"id"`
 	Title           string                `json:"title"`
+	Description     string                `json:"description,omitempty"`
 	Stage           board.Stage           `json:"stage"`
 	Priority        board.Priority        `json:"priority"`
 	ExecutionStatus board.ExecutionStatus `json:"execution_status"`
@@ -377,6 +386,12 @@ func (s *Server) collectFactorySnapshot(ctx context.Context, trigger board.Manag
 		return snap, err
 	}
 	snap.Projects = projects
+	projectRepoByID := make(map[string]string, len(projects))
+	for _, p := range projects {
+		if strings.TrimSpace(p.Repository) != "" {
+			projectRepoByID[p.ID] = strings.TrimSpace(p.Repository)
+		}
+	}
 
 	b, err := s.store.GetDefaultBoard(ctx, board.BoardFilter{})
 	if err != nil {
@@ -384,16 +399,21 @@ func (s *Server) collectFactorySnapshot(ctx context.Context, trigger board.Manag
 	}
 	for _, col := range b.Columns {
 		for _, t := range col.Tickets {
+			effectiveRepo := strings.TrimSpace(t.Repository)
+			if effectiveRepo == "" && t.ProjectID != nil {
+				effectiveRepo = projectRepoByID[*t.ProjectID]
+			}
 			snap.ActiveTickets = append(snap.ActiveTickets, snapshotTicket{
 				ID:              t.ID,
 				Title:           t.Title,
+				Description:     truncateRunes(strings.TrimSpace(t.Description), 1200),
 				Stage:           t.Stage,
 				Priority:        t.Priority,
 				ExecutionStatus: t.ExecutionStatus,
 				Tags:            t.Tags,
 				ProjectID:       t.ProjectID,
 				ProjectName:     t.ProjectName,
-				Repository:      t.Repository,
+				Repository:      effectiveRepo,
 				BranchName:      t.BranchName,
 				PRURL:           t.PRURL,
 				GateNeedsReview: t.GateNeedsReview,
@@ -537,6 +557,7 @@ func inspectGitRepo(ctx context.Context, rawRepo, localPath string, bestEffortFe
 	}
 
 	mergedSet := make(map[string]struct{})
+	mergedSecondParents := make(map[string]struct{})
 	if defaultBranch != "" {
 		if mOut, err := runGitCapture(ctx, localPath, "branch", "--merged", defaultBranch); err == nil {
 			for _, line := range strings.Split(mOut, "\n") {
@@ -546,26 +567,53 @@ func inspectGitRepo(ctx context.Context, rawRepo, localPath string, bestEffortFe
 				}
 			}
 		}
+		if pOut, err := runGitCapture(ctx, localPath, "log", "--merges", "--format=%P", "-n", "100", defaultBranch); err == nil {
+			for _, line := range strings.Split(pOut, "\n") {
+				parents := strings.Fields(line)
+				for i := 1; i < len(parents); i++ {
+					mergedSecondParents[parents[i]] = struct{}{}
+				}
+			}
+		}
+		if logOut, err := runGitCapture(ctx, localPath, "log", "-n", "30", "--format=%h|%cI|%s", defaultBranch); err == nil {
+			for _, line := range strings.Split(logOut, "\n") {
+				if strings.TrimSpace(line) == "" {
+					continue
+				}
+				parts := strings.SplitN(line, "|", 3)
+				if len(parts) < 3 {
+					continue
+				}
+				out.RecentCommits = append(out.RecentCommits, snapshotCommit{
+					SHA:     parts[0],
+					Date:    parts[1],
+					Subject: parts[2],
+				})
+			}
+		}
 	}
 
 	// Branches
-	fmtArg := "--format=%(refname:short)|%(objectname:short)|%(upstream:short)|%(committerdate:iso-strict)|%(subject)"
+	fmtArg := "--format=%(refname:short)|%(objectname:short)|%(objectname)|%(upstream:short)|%(committerdate:iso-strict)|%(subject)"
 	if bOut, err := runGitCapture(ctx, localPath, "for-each-ref", fmtArg, "refs/heads"); err == nil {
 		for _, line := range strings.Split(bOut, "\n") {
 			if strings.TrimSpace(line) == "" {
 				continue
 			}
-			parts := strings.SplitN(line, "|", 5)
-			if len(parts) < 5 {
+			parts := strings.SplitN(line, "|", 6)
+			if len(parts) < 6 {
 				continue
 			}
+			fullSHA := parts[2]
+			_, mergedViaMerge := mergedSecondParents[fullSHA]
 			br := snapshotBranch{
-				Name:         parts[0],
-				SHA:          parts[1],
-				Upstream:     parts[2],
-				CommitDate:   parts[3],
-				Subject:      parts[4],
-				WorktreePath: wtByBranch[parts[0]],
+				Name:                 parts[0],
+				SHA:                  parts[1],
+				Upstream:             parts[3],
+				CommitDate:           parts[4],
+				Subject:              parts[5],
+				MergedViaMergeCommit: mergedViaMerge,
+				WorktreePath:         wtByBranch[parts[0]],
 			}
 			_, br.MergedToBase = mergedSet[br.Name]
 			if defaultBranch != "" && br.Name != defaultBranch {
@@ -719,10 +767,10 @@ func (s *Server) applyDeterministicFindings(ctx context.Context, runID string, s
 			}
 		}
 
-		// Done tickets whose branch is already merged into main/master -> propose archiving;
+		// Active tickets whose branch is already merged into main/master -> propose archiving;
 		// Done tickets whose branch has unmerged local-only commits -> flag Needs review.
 		for _, t := range snap.ActiveTickets {
-			if t.Stage != board.StageDone || t.BranchName == "" {
+			if t.BranchName == "" {
 				continue
 			}
 			br, exists := branchMap[t.BranchName]
@@ -730,7 +778,11 @@ func (s *Server) applyDeterministicFindings(ctx context.Context, runID string, s
 				continue
 			}
 			tid := t.ID
-			if br.MergedToBase && br.Ahead == 0 {
+			wtPath := ""
+			if br.WorktreePath != "" && (ticketsPrefix == "" || strings.HasPrefix(br.WorktreePath, ticketsPrefix)) {
+				wtPath = br.WorktreePath
+			}
+			if t.Stage == board.StageDone && br.MergedToBase && br.Ahead == 0 {
 				_, suppressed, err := s.createProposalAndSyncTags(ctx, board.CreateManagerProposalInput{
 					ManagerRunID: runIDPtr,
 					Kind:         board.ProposalKindArchiveTicket,
@@ -741,26 +793,46 @@ func (s *Server) applyDeterministicFindings(ctx context.Context, runID string, s
 					ProjectID:    t.ProjectID,
 					Repository:   repo.LocalPath,
 					BranchName:   br.Name,
+					WorktreePath: wtPath,
 				})
 				if err == nil && !suppressed {
 					createdCount++
 					summaryLines = append(summaryLines, fmt.Sprintf("- Merged Done ticket ready to archive: `%s` (`%s`)", t.Title, br.Name))
 				}
-			} else if _, justMovedToDone := doneTriggerSet[t.ID]; justMovedToDone && br.Ahead > 0 && br.Upstream == "" {
+			} else if t.Stage != board.StageDone && br.MergedToBase && br.Ahead == 0 && br.MergedViaMergeCommit {
 				_, suppressed, err := s.createProposalAndSyncTags(ctx, board.CreateManagerProposalInput{
 					ManagerRunID: runIDPtr,
-					Kind:         board.ProposalKindNeedsReview,
-					Fingerprint:  fmt.Sprintf("done_unpushed|%s|%s|%s", t.ID, br.Name, br.SHA),
-					Title:        fmt.Sprintf("Done ticket has unpushed commits: %s", t.Title),
-					Reason:       fmt.Sprintf("Ticket entered Done, but branch %q has %d commit(s) ahead of %s and no pushed upstream branch.", br.Name, br.Ahead, repo.DefaultBranch),
+					Kind:         board.ProposalKindArchiveTicket,
+					Fingerprint:  fmt.Sprintf("active_merged|%s|%s|%s", t.ID, br.Name, br.SHA),
+					Title:        fmt.Sprintf("Archive obsolete %s ticket (branch already merged): %s", t.Stage, t.Title),
+					Reason:       fmt.Sprintf("Ticket is still active in %q, but its branch %q (%s) was already merged into %s with 0 commits ahead. Archiving will clean up its Workspace, branch, and workflow.", t.Stage, br.Name, br.SHA, repo.DefaultBranch),
 					TicketID:     &tid,
 					ProjectID:    t.ProjectID,
 					Repository:   repo.LocalPath,
 					BranchName:   br.Name,
+					WorktreePath: wtPath,
 				})
 				if err == nil && !suppressed {
 					createdCount++
-					summaryLines = append(summaryLines, fmt.Sprintf("- Done ticket with unpushed commits: `%s` (`%s`)", t.Title, br.Name))
+					summaryLines = append(summaryLines, fmt.Sprintf("- Active %s ticket already merged into %s: `%s` (`%s`)", t.Stage, repo.DefaultBranch, t.Title, br.Name))
+				}
+			} else if t.Stage == board.StageDone {
+				if _, justMovedToDone := doneTriggerSet[t.ID]; justMovedToDone && br.Ahead > 0 && br.Upstream == "" {
+					_, suppressed, err := s.createProposalAndSyncTags(ctx, board.CreateManagerProposalInput{
+						ManagerRunID: runIDPtr,
+						Kind:         board.ProposalKindNeedsReview,
+						Fingerprint:  fmt.Sprintf("done_unpushed|%s|%s|%s", t.ID, br.Name, br.SHA),
+						Title:        fmt.Sprintf("Done ticket has unpushed commits: %s", t.Title),
+						Reason:       fmt.Sprintf("Ticket entered Done, but branch %q has %d commit(s) ahead of %s and no pushed upstream branch.", br.Name, br.Ahead, repo.DefaultBranch),
+						TicketID:     &tid,
+						ProjectID:    t.ProjectID,
+						Repository:   repo.LocalPath,
+						BranchName:   br.Name,
+					})
+					if err == nil && !suppressed {
+						createdCount++
+						summaryLines = append(summaryLines, fmt.Sprintf("- Done ticket with unpushed commits: `%s` (`%s`)", t.Title, br.Name))
+					}
 				}
 			}
 		}
@@ -1138,13 +1210,19 @@ func defaultFactoryManagerSystemPrompt(snapshotPath, reportPath string) string {
 CRITICAL SAFETY CONTRACT (STRICTLY NON-DESTRUCTIVE):
 - You MUST NEVER execute destructive commands directly via bash — NEVER run git branch -D, git worktree remove, git reset, rm -rf on repositories, psql DELETE/TRUNCATE/UPDATE, or temporal workflow terminate — NOT during scheduled checks and NOT even when the user asks you in interactive chat.
 - Instead, ALWAYS submit structured proposals using the propose_manager_action tool (or POST $SOFA_MANAGER_PROPOSALS_URL with Bearer $SOFA_BRIDGE_TOKEN). The human approves proposals in the UI (single or bulk), and SoFa's Go backend executes them atomically.
-- You may run read-only diagnostics (e.g. git status, git log, git diff, reading files).
+- You SHOULD run read-only diagnostics inside each repository's local_path (e.g. git -C <local_path> log, git -C <local_path> status, rg / grep, reading source files) to verify whether open Tickets are still valid on main/master.
+
+SOFA LIFECYCLE FACTS (AVOID FALSE POSITIVES):
+- Active Tickets (including draft/idle tickets that moved back from another stage, or Done tickets waiting to be archived) normally keep a long-lived Temporal TicketWorkflow in Running state until archived. Do NOT create needs_review proposals solely because an active Ticket has a matching running workflow.
+- Approving kind="needs_review" ONLY removes the "Needs review" tag — it does NOT archive the ticket, delete its branch, or terminate its workflow.
+- Approving kind="archive_ticket" archives the ticket AND atomically cleans up its workspace, local branch, and Temporal workflow.
 
 YOUR TASKS:
-1. Read the deterministic Board/Git/Temporal snapshot at %s.
-2. Check global consistency across Projects, Git branches, Tickets, and Temporal workflows:
-   - Identify duplicate Tickets or Tickets already solved on main/master -> propose kind="archive_ticket" (SoFa automatically adds "Needs review" + "manager cancellation" tags).
-   - Identify Tickets needing attention (conflicting branches, repeated failures, Done tickets with unmerged/unpushed commits, ambiguous state) -> propose kind="needs_review" (SoFa adds "Needs review").
+1. Read the deterministic Board/Git/Temporal snapshot at %s (which includes each ticket's title + description and each repository's local_path + recent_commits on main/master).
+2. Actively verify open Tickets (especially bug tickets filed against older branches/HEADs, tickets in draft/design/implement/test, and overlapping tickets) against the CURRENT codebase on main/master in local_path:
+   - Cross-check ticket descriptions and cited files/symbols against recent_commits and the actual files in local_path using read-only commands.
+   - If a Ticket's reported bug is ALREADY FIXED on main/master, its feature is ALREADY IMPLEMENTED on main/master, or it is a clear duplicate of another Ticket -> submit kind="archive_ticket" (NOT needs_review) with concrete evidence in reason (commit SHA, file path checked, or surviving ticket ID). SoFa automatically adds "Needs review" + "manager cancellation" tags.
+   - Reserve kind="needs_review" strictly for genuinely ambiguous situations or tickets needing human decision without archival (e.g. Done tickets with unpushed/unmerged commits, conflicting branches, repeated failures).
    - Identify any remaining orphaned branches, worktrees, or workflows not already covered -> propose kind="orphan_cleanup".
    - Respect dismissed_proposals in snapshot.json: do not re-propose dismissed items unless their state changed.
 3. Write a concise Markdown summary of your audit to %s.`, snapshotPath, reportPath)
@@ -1158,8 +1236,19 @@ func buildManagerInitialPrompt(snap factorySnapshot, snapshotPath, reportPath st
 	}
 	fmt.Fprintf(&b, "Summary: %d project(s), %d active ticket(s), %d repository(ies), %d running Temporal workflow(s), %d pending proposal(s), %d dismissed proposal(s).\n",
 		len(snap.Projects), len(snap.ActiveTickets), len(snap.Repositories), len(snap.RunningWorkflows), len(snap.PendingProposals), len(snap.DismissedProposals))
-	fmt.Fprintf(&b, "Read %s, perform your consistency check (especially duplicate/obsolete tickets and branch/DB/Temporal alignment), submit any new proposals via propose_manager_action, and write a concise Markdown report to %s.", snapshotPath, reportPath)
+	fmt.Fprintf(&b, "Read %s, inspect each repository's local_path on main/master (read-only) to verify whether open tickets (especially bug tickets referencing older branches/commits or overlapping topics) are already fixed or duplicated, submit archive_ticket proposals with concrete file/commit proof for confirmed obsolete/duplicate tickets via propose_manager_action, and write a concise Markdown report to %s.", snapshotPath, reportPath)
 	return b.String()
+}
+
+func truncateRunes(s string, max int) string {
+	if max <= 0 {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= max {
+		return s
+	}
+	return string(runes[:max]) + "…"
 }
 
 func buildDeterministicManagerReport(snap factorySnapshot, detLines []string) string {
@@ -1324,6 +1413,11 @@ func (s *Server) handleManagerBridgeProposal(w http.ResponseWriter, r *http.Requ
 		if in.Repository == "" {
 			in.Repository = t.Repository
 		}
+		if in.Repository == "" && in.ProjectID != nil && *in.ProjectID != "" {
+			if proj, pErr := s.store.GetProject(r.Context(), *in.ProjectID); pErr == nil {
+				in.Repository = proj.Repository
+			}
+		}
 		if in.BranchName == "" {
 			in.BranchName = t.BranchName
 		}
@@ -1359,14 +1453,41 @@ func (s *Server) approveSingleProposal(ctx context.Context, id string) (board.Ma
 	switch p.Kind {
 	case board.ProposalKindArchiveTicket:
 		if p.TicketID != nil && *p.TicketID != "" {
-			if _, err := s.archiveTicketInternal(ctx, *p.TicketID, true); err != nil && !errors.Is(err, board.ErrNotFound) && !errors.Is(err, board.ErrArchived) {
-				return board.ManagerProposal{}, err
+			archivedTicket, archErr := s.archiveTicketInternal(ctx, *p.TicketID, true)
+			if archErr != nil && !errors.Is(archErr, board.ErrNotFound) && !errors.Is(archErr, board.ErrArchived) {
+				return board.ManagerProposal{}, archErr
 			}
-			// Fallback branch delete if base-repo.txt was already removed.
-			if s.workspaces != nil && p.BranchName != "" && p.Repository != "" {
-				if localDir := s.workspaces.ResolveLocalRepoDir(p.Repository, reposRoot); localDir != "" {
-					_ = s.workspaces.DeleteLocalBranch(localDir, p.BranchName)
+			repoRef := strings.TrimSpace(p.Repository)
+			if repoRef == "" {
+				repoRef = strings.TrimSpace(archivedTicket.Repository)
+			}
+			if repoRef == "" {
+				projID := p.ProjectID
+				if projID == nil {
+					projID = archivedTicket.ProjectID
 				}
+				if projID != nil && *projID != "" {
+					if proj, pErr := s.store.GetProject(ctx, *projID); pErr == nil {
+						repoRef = strings.TrimSpace(proj.Repository)
+					}
+				}
+			}
+			branchName := strings.TrimSpace(p.BranchName)
+			if branchName == "" {
+				branchName = strings.TrimSpace(archivedTicket.BranchName)
+			}
+			if s.workspaces != nil && repoRef != "" {
+				if localDir := s.workspaces.ResolveLocalRepoDir(repoRef, reposRoot); localDir != "" {
+					if p.WorktreePath != "" {
+						_ = s.workspaces.RemoveOrphanWorktree(localDir, p.WorktreePath)
+					}
+					if branchName != "" {
+						_ = s.workspaces.DeleteLocalBranch(localDir, branchName)
+					}
+				}
+			}
+			if p.WorkflowID != "" && s.managerOrch != nil {
+				_ = s.managerOrch.TerminateWorkflow(ctx, p.WorkflowID, "Approved Factory Manager archive_ticket cleanup")
 			}
 		}
 

@@ -30,9 +30,11 @@ SoFa cible d'abord un usage **mono-utilisateur local ou self-hosted** :
 ```mermaid
 flowchart TB
     subgraph Browser["Navigateur (SPA React + TypeScript + Tailwind)"]
-        Kanban["Board Kanban (6 colonnes + drag-and-drop)"]
-        ConfigUI["Panneau Config (Profils IA, Skills, DeployTargets, Vault)"]
-        Terminal["Terminal interactif (xterm.js)"]
+        ManagerBar["Factory Manager (barre transverse + propositions)"]
+        Kanban["Board Kanban (6 colonnes + drag-and-drop + compteurs statuts)"]
+        ProjectsUI["Onglet Projets (Repo + Deploy Config + Transition Gates + Vault Vars)"]
+        ConfigUI["Paramètres (Profils IA, Colonnes, Factory Manager, Vault)"]
+        Terminal["Terminal interactif partagé (xterm.js — Ticket ou Manager)"]
     end
 
     subgraph Host["Hôte local — Binaire Go (sofa)"]
@@ -58,7 +60,9 @@ flowchart TB
         Targets["Cibles Deploy (VM SSH, Lightsail, Docker)"]
     end
 
+    ManagerBar <-->|REST / SSE| API
     Kanban <-->|REST / SSE| API
+    ProjectsUI <-->|REST| API
     ConfigUI <-->|REST| API
     Terminal <-->|WebSocket PTY| API
 
@@ -87,29 +91,32 @@ flowchart TB
 
 | Package | Responsabilité |
 | :--- | :--- |
-| `internal/board` | CRUD boards, colonnes, tickets, tags, filtres, transitions manuelles et validations métier. |
-| `internal/orchestrator` | Workflows et Activities Temporal (`TicketWorkflow`, `RunStageActivity`), file prioritaire par colonne et gestion de concurrence. |
-| `internal/runner` | Interface `AgentRunner`, driver `pi` (`creack/pty`), génération du `PI_CODING_AGENT_DIR` isolé par run (providers/Ollama), redaction temps réel des secrets, buffer PTY multi-clients WebSocket. |
-| `internal/workspace` | Préparation de workspaces Git isolés par ticket (clone ou `git worktree` sur branche `sofa/<id>-<slug>`), stockage des artefacts hors repo (`~/.sofa/tickets/<id>/artifacts/`). |
+| `internal/board` | CRUD boards, colonnes, tickets, projets (`ProjectDeploymentConfig`, `TransitionGate`), Factory Manager, tags, filtres et validations métier. |
+| `internal/orchestrator` | Workflows et Activities Temporal (`TicketWorkflow`, `FactoryManagerWorkflow`, `RunStageActivity`, `EvaluateTransitionGate`, `RunFactoryManagerCheck`), file prioritaire par colonne et gestion de concurrence. |
+| `internal/gate` | Évaluateurs de **Transition Gates** (moteur local ONNX **Laya** et moteur LLM `agent_profile`) avec seuils de confiance et anti-boucle. |
+| `internal/runner` | Interface `AgentRunner`, driver `pi` (`creack/pty`), génération du `PI_CODING_AGENT_DIR` isolé par run (providers/Ollama), redaction temps réel des secrets (formes brutes et échappées JSON), buffer PTY multi-clients WebSocket. |
+| `internal/workspace` | Préparation de workspaces Git isolés par ticket (`git worktree` sur branche `sofa/<id>-<slug>`), stockage des artefacts hors repo (`~/.sofa/tickets/<id>/runs/<run-id>/artifacts/`), et runs du Factory Manager (`~/.sofa/manager/runs/<run-id>/`). |
 | `internal/gitops` | Commits de branche, push distant et création/mise à jour de Pull Request GitHub en mode Draft (via token GitHub issu d'OpenBao). Jamais d'auto-merge sur `main`. |
-| `internal/vault` | Client OpenBao : initialisation, déverrouillage Shamir (1 clé, seuil 1), CRUD secrets KV v2, matérialisation temporaire (`chmod 600`) de clés SSH nettoyées en fin de run. |
-| `internal/skills` | Scan de racines locales configurables pour découvrir les dossiers contenant un `SKILL.md` et leurs métadonnées (nom, description). |
-| `internal/deploy` | Modèle et validation des `DeployTarget` (`ssh`, `lightsail`, `docker-host`, `custom`), assemblage du contexte de déploiement et gate de confirmation humaine. |
-| `internal/storage` | Accès PostgreSQL (`pgx` + SQL explicite) et migrations versionnées. |
-| `internal/server` | Serveur HTTP (REST JSON + SSE événements temps réel du board + WebSocket PTY) et distribution de la SPA via `go:embed`. |
+| `internal/vault` | Client OpenBao : initialisation, déverrouillage Shamir (1 clé, seuil 1), CRUD secrets KV v2 et variables de projet. |
+| `internal/skills` | Scan de racines locales configurables (`SKILL.md`) et construction du prompt d'activation obligatoire des skills sélectionnés (`BuildActiveSkillsPrompt`). |
+| `internal/deploy` | Assemblage du runtime de déploiement depuis la `deployment_config` du Projet, matérialisation temporaire (`chmod 600`) de clés SSH, et rédaction complète des secrets Vault (bruts et échappés JSON) avant et après sérialisation. |
+| `internal/storage` | Accès PostgreSQL (`pgx` + SQL explicite), migrations versionnées (`0001`–`0010`) et garde-fou `ResetForTest` réservé aux bases `*_test`. |
+| `internal/server` | Serveur HTTP (REST JSON + SSE temps réel + WebSocket PTY), exécution d'étapes avec confirmation humaine côté serveur pour `Deploy`, Factory Manager hybride, et distribution de la SPA via `go:embed`. |
 
 ### 3.2 Frontend SPA (`web/`)
 
 - **Stack** : React, TypeScript, Tailwind CSS, Vite, `@dnd-kit` (drag-and-drop), `xterm.js` + `@xterm/addon-fit` (terminal).
 - **Layout principal** :
-  - **Barre supérieure** : filtres rapides (dépôt Git, tags libres avec autocomplétion, priorité, statut d'agent), statut OpenBao (verrouillé/déverrouillé), lien vers Temporal UI, accès au panneau de configuration.
-  - **Board Kanban** : 6 colonnes fixes (`Draft`, `Design`, `Implement`, `Test`, `Deploy`, `Done`). En-tête de colonne affichant le profil IA assigné, la limite de concurrence (`1/1`) et un accès rapide à la config de la colonne.
-  - **Cartes tickets** : titre, badge priorité (`High`/`Medium`/`Low`), tags, dépôt Git, badge d'état d'exécution (`queued`, `running`, `waiting_input`, `ready`, `failed`, `cancelled`), badges de couverture (`Code %` / `Func x/y` dès `Test`), et bouton **Relancer** si besoin.
-  - **Tiroir Terminal (bas d'écran, redimensionnable)** : s'attache au ticket sélectionné, affiche le vrai TUI `pi` via WebSocket PTY, reste interactif tant que le ticket reste dans la colonne, et affiche les onglets rapides vers les artefacts (`design.md`, `implementation.md`, `test-report.md`, `deploy-report.md`, `final-report.md`).
-- **Panneau de configuration** :
+  - **Barre supérieure** : onglet **Projects** (juste à côté de **New Ticket**), filtres rapides (projet, dépôt Git, tags libres, priorité, statut d'agent), statut OpenBao (verrouillé/déverrouillé), thème clair/sombre, lien vers Temporal UI, accès aux archives et aux paramètres.
+  - **Bandeau Factory Manager** : barre horizontale repliable au-dessus des 6 colonnes affichant le statut d'audit, le bouton **Run now**, l'accès au terminal interactif partagé, et la liste des propositions en attente (approbation unitaire ou en masse, rejet avec suppression par empreinte).
+  - **Board Kanban** : 6 colonnes fixes (`Draft`, `Design`, `Implement`, `Test`, `Deploy`, `Done`). Chaque colonne affiche son profil IA assigné, la concurrence, le total de tickets et des badges détaillés par statut (`running`, `queued`, `waiting_input`, `ready`, `failed`, etc.). Un bouton flottant en bas à droite permet de remonter en haut de page.
+  - **Cartes tickets** : titre, badge priorité (`High`/`Medium`/`Low`), tags (incluant `Needs review` / `manager cancellation`), projet/dépôt Git, badge d'état d'exécution, badges de couverture (`Code %` / `Func x/y` dès `Test`), et bouton **Relancer**.
+  - **Tiroir Terminal (bas d'écran, redimensionnable, auto-scroll au clic)** : partagé entre le ticket sélectionné et le Factory Manager, affiche le vrai TUI `pi` via WebSocket PTY, un bandeau d'approbation de déploiement lorsque `waiting_input` bloque `Deploy`, et les onglets rapides vers les artefacts (`design.md`, `implementation.md`, `test-report.md`, `deploy-report.md`, `final-report.md`) ou `audit-report.md`.
+- **Onglet Projets** : création/édition de projets (dépôt Git local/distant, description, **configuration de déploiement inline** — type, paramètres connexion, instructions, confirmation humaine, secrets Vault autorisés —, **Transition Gates** par étape, et variables Vault du projet).
+- **Panneau de paramètres** :
   - **Profils IA** : nom, runner (`pi`), provider + modèle (auto-découverte Ollama `/api/tags`), référence secret OpenBao pour la clé API/OAuth, niveau `thinking`, budget/limite de tokens, racines de skills + cases à cocher par skill, secrets OpenBao autorisés, prompt système additionnel.
   - **Colonnes** : profil IA assigné par nom, prompt d'étape éditable, concurrence max, timeout d'activité.
-  - **Cibles de déploiement (`DeployTarget`)** : nom, type, paramètres connexion, instructions build/deploy, secrets OpenBao liés, confirmation humaine activée/désactivée.
+  - **Factory Manager** : activation, profil IA assigné, intervalle d'audit périodique, audit automatique à l'entrée en `Done`, prompt système additionnel.
   - **Vault (OpenBao)** : initialisation / déverrouillage Shamir, gestion CRUD des secrets.
 
 ---
@@ -143,6 +150,15 @@ Au lancement d'un `StageRun`, le driver `pi` :
    - `-e <path>/pi-sofa-bridge.ts`
 4. L'extension `pi-sofa-bridge` observe les événements de session `pi` et notifie le backend Go sur un endpoint loopback protégé par un token éphémère par run (`working`, `waiting_input`, `ready`, compteurs de tokens).
 5. Une fois le tour terminé (`ready` ou `failed`), la session reste attachée/reprise dans le terminal tant que le ticket demeure dans la colonne afin de permettre des échanges complémentaires.
+6. Les skills sélectionnés sur le profil sont non seulement transmis via `--skill <path>`, mais leurs contenus `SKILL.md` et une directive d'activation obligatoire sont aussi embarqués dans le prompt système et le prompt initial afin de garantir leur exécution effective.
+
+### 4.3 Supervision globale (`FactoryManagerWorkflow`, ADR-0006)
+
+- Un workflow Temporal singleton (`factory-manager`) supervise l'ensemble du Board sur un intervalle configurable, sur signal `TicketEnteredDone` (avec debounce ~10s) ou sur déclenchement manuel (`RunNow`), sans jamais préempter un chat interactif en cours.
+- Chaque `ManagerRun` suit une approche **hybride** :
+  1. **Collecte déterministe Go (0 token)** : capture les projets, tickets actifs (avec description tronquée et dépôt hérité du projet), branches/worktrees Git + 30 derniers commits et parents de merge sur `main`/`master`, et workflows Temporal actifs. Si le hash d'état n'a pas changé lors d'un tick périodique, l'audit IA est ignoré (0 token). La couche déterministe génère immédiatement les propositions `orphan_cleanup` (branches/worktrees/workflows orphelins) et `archive_ticket` (tickets `Done` ou actifs dont la branche a déjà été mergée dans `main`).
+  2. **Audit IA en lecture seule** : si un `AgentProfile` est assigné, une session PTY `pi` fraîche dans `~/.sofa/manager/runs/<run-id>/` lit `snapshot.json`, vérifie les tickets ouverts contre le code actuel sur `main`/`master` dans `local_path` (lecture seule), écrit `audit-report.md` et soumet des propositions structurées (`archive_ticket`, `needs_review`, `orphan_cleanup`) via `pi-sofa-bridge` (`propose_manager_action`).
+- **Strictement non destructif** : aucune action destructive n'est exécutée par l'agent ; l'archivage (avec suppression du worktree, de la branche locale et terminaison du workflow Temporal) ou le nettoyage d'orphelins n'a lieu en Go qu'après approbation explicite humaine (unitaire ou en masse).
 
 ---
 
@@ -152,35 +168,42 @@ Les artefacts d'un ticket sont stockés hors du repo Git cible dans `~/.sofa/tic
 
 | Étape | Déclenchement IA | Entrées clés | Sorties attendues |
 | :--- | :--- | :--- | :--- |
-| **Draft** | Aucun | Saisie libre utilisateur | Ticket configuré (titre, description, priorité, tags, repo Git, cible deploy optionnelle). |
-| **Design** | Profil IA de `Design` | Ticket + repo (lecture) | `design.md` (spécification, domain design, exigences vérifiables) après Q&A dans le terminal. |
+| **Draft** | Aucun | Saisie libre utilisateur | Ticket configuré (titre, description, priorité, tags, Projet lié ou repo Git). |
+| **Design** | Profil IA de `Design` | Ticket + repo (lecture) + skills actifs obligatoires | `design.md` (spécification, domain design, exigences vérifiables) après Q&A dans le terminal. |
 | **Implement** | Profil IA de `Implement` | Ticket + `design.md` (+ `test-report.md` si retour arrière) | Commits sur branche `sofa/<id>-<slug>`, revue de code, `implementation.md`, push + Draft PR GitHub (si token configuré). |
-| **Test** | Profil IA de `Test` | Ticket + `design.md` + branche courante | Exécution des tests, `test-report.md`, `test-metrics.json` (`tests_passed`, `tests_failed`, `code_coverage_pct`, `functional_checks[]` face à `design.md`). |
-| **Deploy** | Profil IA de `Deploy` | Ticket + branche + `DeployTarget` + secrets scopés | Confirmation humaine (si activée), build, artefact, déploiement, `deploy-report.md`. |
-| **Done** | Optionnel (profil IA de `Done` ou fallback déterministe Go) | Tous les artefacts + commits/PR + tokens consommés | `final-report.md` consolidé, consultable dans la fiche ticket et exportable en Markdown. |
+| **Test** | Profil IA de `Test` | Ticket + `design.md` + branche courante | Exécution des tests, `test-report.md`, `test-metrics.json` (`tests_passed`, `tests_failed`, `code_coverage_pct`, `functional_checks[]` face à `design.md`), création auto de tickets de bug. |
+| **Deploy** | Profil IA de `Deploy` | Ticket + branche + `deployment_config` du Projet + secrets scopés | Confirmation humaine forcée côté serveur (si activée), build, artefact, déploiement, `deploy-report.md`. |
+| **Done** | Optionnel (profil IA de `Done` ou fallback déterministe Go) | Tous les artefacts + commits/PR + tokens consommés | `final-report.md` consolidé, consultable dans la fiche ticket et exportable en Markdown, + déclenchement d'audit `Done` du Factory Manager. |
 
 ---
 
 ## 6. Sécurité & OpenBao
 
-- **Stockage** : OpenBao tourne en mode persistant (`KV v2` monté sur `secret/sofa/`). Aucune valeur secrète n'est stockée dans PostgreSQL ni dans les fichiers du repo.
+- **Stockage** : OpenBao tourne en mode persistant (`KV v2` monté sur `secret/sofa/` et `secret/sofa-projects/`). Aucune valeur secrète n'est stockée dans PostgreSQL ni dans les fichiers du repo.
 - **Déverrouillage** : initialisation Shamir simple (1 clé, seuil 1). Après un redémarrage Docker, l'UI SoFa affiche un bandeau/écran de déverrouillage ; un helper CLI `sofa unseal` permet aussi de lire la clé depuis le Keychain macOS.
-- **Moindre privilège** : un profil IA ou une `DeployTarget` ne reçoit que les chemins de secrets explicitement cochés dans sa configuration.
+- **Moindre privilège & isolation Deploy** : un profil IA ou une `deployment_config` de Projet ne reçoit dans son environnement que les secrets explicitement cochés ; aucune étape non-`Deploy` ne reçoit de secrets de déploiement ni de clé SSH.
 - **Clés SSH** : matérialisées en fichier temporaire `0600` (associé à `GIT_SSH_COMMAND` / `SOFA_SSH_KEY_PATH`) et supprimées systématiquement via `defer` à la fin du run ou sur annulation.
-- **Redaction** : un filtre en streaming remplace toutes les valeurs secrètes injectées par `[REDACTED]` avant persistance des logs de session et diffusion sur l'historique.
+- **Rédaction complète (défense en profondeur)** :
+  - Tous les secrets actuels du Vault (même ceux **absents** d'`allowed_secrets`) sont rédigés en `[REDACTED]` dans les réponses API (`/api/projects`, `/api/deploy-targets`), dans les feuilles de `config` **avant** sérialisation JSON, dans `PromptContext`, `SystemPrompt`, `InitialInput`, dans les artefacts indexés et dans le `SecretRedactor` streaming des logs PTY (`terminal.log`).
+  - La rédaction couvre à la fois les formes brutes et les formes échappées JSON (`\u0026`, `\u003c`, `\u003e`, `\"`, `\\`), et les endpoints `POST`/`PATCH` rejettent (`400`) toute configuration contenant une valeur Vault existante.
+- **Garde-fou base de test** : `Store.ResetForTest` vérifie `current_database()` et refuse de tronquer toute base dont le nom ne se termine pas par `_test` (`ErrNonTestDatabase`).
 
 ---
 
 ## 7. Modèle de données PostgreSQL (vue logique)
 
 - `boards` (`id`, `name`, `created_at`) — prêt pour le multi-board ultérieur, 1 board par défaut en v1.
-- `columns` (`id`, `board_id`, `stage_key`, `position`, `ai_profile_id`, `stage_prompt`, `max_concurrency`, `timeout_seconds`).
-- `ai_profiles` (`id`, `name`, `runner_type`, `provider`, `model`, `base_url`, `api_key_secret_path`, `thinking_level`, `max_tokens_budget`, `system_prompt`, `selected_skills_json`, `allowed_secret_paths_json`).
+- `columns` (`id`, `board_id`, `stage_key`, `position`, `agent_profile_id`, `stage_prompt`, `max_concurrency`, `timeout_seconds`).
+- `agent_profiles` (`id`, `name`, `runner_type`, `provider`, `model`, `base_url`, `api_key_secret_name`, `thinking_level`, `token_budget`, `system_prompt`, `selected_skills`, `allowed_secrets`).
 - `skill_roots` (`id`, `path`, `label`).
-- `deploy_targets` (`id`, `name`, `target_type`, `config_json`, `instructions`, `require_confirmation`, `allowed_secret_paths_json`, `default_repo_url`).
-- `tickets` (`id`, `board_id`, `column_id`, `title`, `description`, `priority`, `tags_json`, `repo_source`, `branch_name`, `pr_url`, `deploy_target_id`, `execution_status`, `temporal_workflow_id`, `column_entered_at`, `archived_at`, `created_at`, `updated_at`).
-- `stage_runs` (`id`, `ticket_id`, `stage_key`, `ai_profile_id`, `session_id`, `status`, `tokens_in`, `tokens_out`, `started_at`, `ended_at`, `error_message`).
-- `ticket_artifacts` (`id`, `ticket_id`, `stage_run_id`, `kind`, `file_path`, `summary_json`, `updated_at`).
+- `projects` (`id`, `name`, `description`, `repository`, `deployment_config`, `variable_names`, `transition_gates`, `created_at`, `updated_at`).
+- `tickets` (`id`, `board_id`, `column_id`, `project_id`, `title`, `description`, `priority`, `tags`, `repository`, `branch_name`, `pr_url`, `test_metrics`, `execution_status`, `gate_needs_review`, `auto_reject_count`, `column_entered_at`, `archived_at`, `created_at`, `updated_at`).
+- `stage_runs` (`id`, `ticket_id`, `stage_key`, `agent_profile_id`, `session_id`, `status`, `tokens_in`, `tokens_out`, `started_at`, `ended_at`, `error_message`).
+- `ticket_artifacts` (`id`, `ticket_id`, `stage_run_id`, `stage_key`, `kind`, `file_path`, `content`, `created_at`).
+- `gate_decisions` (`id`, `ticket_id`, `stage_run_id`, `from_stage`, `to_stage`, `engine`, `verdict`, `confidence`, `reason`, `created_at`).
+- `factory_manager_config` (`id`, `enabled`, `agent_profile_id`, `interval_seconds`, `check_on_done`, `system_prompt`, `last_state_hash`, `last_checked_at`, `next_check_at`).
+- `manager_runs` (`id`, `trigger`, `trigger_ticket_id`, `status`, `state_hash`, `summary`, `audit_report`, `tokens_in`, `tokens_out`, `error_message`, `started_at`, `finished_at`).
+- `manager_proposals` (`id`, `manager_run_id`, `kind`, `status`, `fingerprint`, `title`, `reason`, `ticket_id`, `project_id`, `repository`, `branch_name`, `worktree_path`, `workflow_id`, `metadata`, `created_at`, `resolved_at`).
 
 ---
 
@@ -192,23 +215,27 @@ SoFa/
 ├── PLAN.md
 ├── GLOSSARY.md                  # Langage ubiquitaire (domain-modeling)
 ├── docs/
-│   └── adr/                     # Architecture Decision Records
+│   ├── adr/                     # Architecture Decision Records (0001–0006)
+│   └── assets/                  # Visuels & animation SVG live du README
 ├── cmd/
 │   └── sofa/                    # Point d'entrée CLI & serveur Go (serve, unseal)
 ├── internal/
 │   ├── board/
+│   ├── deploy/
+│   ├── gate/
+│   ├── gitops/
 │   ├── orchestrator/
 │   ├── runner/
-│   ├── workspace/
-│   ├── gitops/
-│   ├── vault/
+│   ├── server/
 │   ├── skills/
-│   ├── deploy/
 │   ├── storage/
-│   └── server/
+│   ├── vault/
+│   └── workspace/
 ├── extensions/
-│   └── pi-sofa-bridge/          # Micro-extension pi pour remontée d'état & tokens
-├── migrations/                  # Migrations SQL PostgreSQL
+│   └── pi-sofa-bridge/          # Micro-extension pi (état, tokens, bug tickets, propositions manager)
+├── tools/
+│   └── laya-gate/               # Worker ONNX local pour les Transition Gates Laya
+├── migrations/                  # Migrations SQL PostgreSQL (0001–0010)
 ├── deploy/
 │   └── docker/
 │       └── docker-compose.yml   # PostgreSQL, Temporal + UI, OpenBao
