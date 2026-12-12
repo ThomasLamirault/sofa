@@ -493,10 +493,9 @@ func validDeployPath(path string) bool {
 }
 
 // looksLikeHighEntropyPathSegment rejects long, high-entropy path components without
-// requiring mixed case. Hyphens, underscores, and dots are ignored while scanning
+// requiring mixed case, but only when the token has digits (and enough digit/upper
+// share) so human-readable long names are accepted. Hyphens, underscores, and dots are ignored while scanning
 // so token fragments separated by common path-name punctuation are checked together.
-// This intentionally favors catching credential-like values over accepting long,
-// unusual directory names; such paths may need a narrower naming convention.
 func looksLikeHighEntropyPathSegment(segment string) bool {
 	var candidate strings.Builder
 	checkCandidate := func() bool {
@@ -509,9 +508,21 @@ func looksLikeHighEntropyPathSegment(segment string) bool {
 			return true
 		}
 
+		var lowerCount, upperCount, digitCount int
 		counts := make(map[rune]int)
 		for _, r := range token {
+			switch {
+			case r >= 'a' && r <= 'z':
+				lowerCount++
+			case r >= 'A' && r <= 'Z':
+				upperCount++
+			case r >= '0' && r <= '9':
+				digitCount++
+			}
 			counts[r]++
+		}
+		if digitCount == 0 {
+			return false
 		}
 		entropy := 0.0
 		length := float64(len(token))
@@ -519,7 +530,13 @@ func looksLikeHighEntropyPathSegment(segment string) bool {
 			p := float64(count) / length
 			entropy -= p * math.Log2(p)
 		}
-		return entropy >= 3.5
+		if entropy < 3.5 {
+			return false
+		}
+		if lowerCount > 0 && upperCount > 0 {
+			return float64(upperCount)/length >= 0.20 && float64(digitCount)/length >= 0.16
+		}
+		return float64(digitCount)/length >= 0.25
 	}
 
 	for _, r := range segment {

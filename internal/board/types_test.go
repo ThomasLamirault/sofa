@@ -139,6 +139,25 @@ func TestValidateDeploymentConfigAllowsHomeRelativeDeploymentPath(t *testing.T) 
 	}
 }
 
+func TestValidateDeploymentConfigAllowsLongHumanReadablePaths(t *testing.T) {
+	for _, path := range []string{
+		"/srv/backend_api_service_worker",
+		"/srv/deploy-production-service-v2",
+		"/home/deploy/apps/customerportalbackend",
+		"/srv/mycompanyproductionwebapp",
+		"/srv/MyCompanyProductionWebApp2024",
+		"/var/www/html/application",
+		"/opt/myapp/releases/current",
+		"~/projects/internal-tooling-service",
+		"/srv/app/releases/20240512123456",
+	} {
+		cfg := board.ProjectDeploymentConfig{TargetType: board.DeployTargetSSH, Config: map[string]any{"path": path}}
+		if err := cfg.NormalizeAndValidate(); err != nil {
+			t.Errorf("path %q should be accepted: %v", path, err)
+		}
+	}
+}
+
 func TestValidateDeploymentConfigAllowsLegitimateNonSecretKeys(t *testing.T) {
 	cfg := board.ProjectDeploymentConfig{
 		TargetType: board.DeployTargetSSH,
