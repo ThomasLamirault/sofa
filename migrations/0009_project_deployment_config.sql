@@ -15,20 +15,21 @@ WHERE p.default_deploy_target_id = dt.id
   AND p.deployment_config IS NULL;
 
 -- Historical ticket-specific overrides can disagree with the project default. Keep the
--- rows intact and report each affected project so an operator can review the migration.
+-- rows intact and report these cases so an operator can review them during migration.
 DO $$
 DECLARE
-    conflicting_project RECORD;
+    conflicting_projects INTEGER;
 BEGIN
-    FOR conflicting_project IN
-        SELECT DISTINCT p.id, p.name
-        FROM projects p
-        JOIN tickets t ON t.project_id = p.id
-        WHERE t.deploy_target_id IS NOT NULL
+    SELECT count(*) INTO conflicting_projects
+    FROM projects p
+    WHERE EXISTS (
+        SELECT 1
+        FROM tickets t
+        WHERE t.project_id = p.id
+          AND t.deploy_target_id IS NOT NULL
           AND t.deploy_target_id IS DISTINCT FROM p.default_deploy_target_id
-        ORDER BY p.name, p.id
-    LOOP
-        RAISE NOTICE 'SoFA migration: project % (%) has ticket deploy-target overrides that differ from its project default; legacy rows were preserved and not copied.',
-            conflicting_project.name, conflicting_project.id;
-    END LOOP;
+    );
+    IF conflicting_projects > 0 THEN
+        RAISE NOTICE 'SoFA migration: % project(s) have ticket deploy-target overrides that differ from their project default; legacy rows were preserved and not copied.', conflicting_projects;
+    END IF;
 END $$;

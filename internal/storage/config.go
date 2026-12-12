@@ -89,11 +89,11 @@ func (s *Store) CreateAgentProfile(ctx context.Context, in board.AgentProfileInp
 	secretsRaw, _ := json.Marshal(in.AllowedSecrets)
 	row := s.pool.QueryRow(ctx,
 		`INSERT INTO agent_profiles
-		 (name, runner_type, provider, model, base_url, api_key_secret_name, thinking_level, token_budget, system_prompt, selected_skills, allowed_secrets, deploy_target_id)
-		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		 (name, runner_type, provider, model, base_url, api_key_secret_name, thinking_level, token_budget, system_prompt, selected_skills, allowed_secrets)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		 RETURNING id, name, runner_type, provider, model, base_url, api_key_secret_name, thinking_level, token_budget, system_prompt, selected_skills, allowed_secrets, deploy_target_id, created_at, updated_at`,
 		in.Name, in.RunnerType, in.Provider, in.Model, in.BaseURL, in.APIKeySecretName,
-		in.ThinkingLevel, in.TokenBudget, in.SystemPrompt, skillsRaw, secretsRaw, in.DeployTargetID,
+		in.ThinkingLevel, in.TokenBudget, in.SystemPrompt, skillsRaw, secretsRaw,
 	)
 	return scanAgentProfile(row)
 }
@@ -145,7 +145,6 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, in board.Upda
 		SystemPrompt:     cur.SystemPrompt,
 		SelectedSkills:   cur.SelectedSkills,
 		AllowedSecrets:   cur.AllowedSecrets,
-		DeployTargetID:   cur.DeployTargetID,
 	}
 	if in.Name != nil {
 		merged.Name = *in.Name
@@ -180,16 +179,6 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, in board.Upda
 	if in.AllowedSecrets != nil {
 		merged.AllowedSecrets = *in.AllowedSecrets
 	}
-	if in.ClearDeployTarget {
-		merged.DeployTargetID = nil
-	} else if in.DeployTargetID != nil {
-		if strings.TrimSpace(*in.DeployTargetID) == "" {
-			merged.DeployTargetID = nil
-		} else {
-			trimmed := strings.TrimSpace(*in.DeployTargetID)
-			merged.DeployTargetID = &trimmed
-		}
-	}
 	if err := merged.NormalizeAndValidate(); err != nil {
 		return board.AgentProfile{}, err
 	}
@@ -200,12 +189,12 @@ func (s *Store) UpdateAgentProfile(ctx context.Context, id string, in board.Upda
 		`UPDATE agent_profiles
 		 SET name = $2, runner_type = $3, provider = $4, model = $5, base_url = $6,
 		     api_key_secret_name = $7, thinking_level = $8, token_budget = $9,
-		     system_prompt = $10, selected_skills = $11, allowed_secrets = $12, deploy_target_id = $13, updated_at = now()
+		     system_prompt = $10, selected_skills = $11, allowed_secrets = $12, updated_at = now()
 		 WHERE id = $1
 		 RETURNING id, name, runner_type, provider, model, base_url, api_key_secret_name, thinking_level, token_budget, system_prompt, selected_skills, allowed_secrets, deploy_target_id, created_at, updated_at`,
 		id, merged.Name, merged.RunnerType, merged.Provider, merged.Model, merged.BaseURL,
 		merged.APIKeySecretName, merged.ThinkingLevel, merged.TokenBudget, merged.SystemPrompt,
-		skillsRaw, secretsRaw, merged.DeployTargetID,
+		skillsRaw, secretsRaw,
 	)
 	return scanAgentProfile(row)
 }
