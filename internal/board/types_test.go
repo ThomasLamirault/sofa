@@ -65,6 +65,7 @@ func TestValidateDeploymentConfigAllowsLegitimateNonSecretKeys(t *testing.T) {
 		"/srv/deploy-production-service-v2",
 		"/home/deploy/apps/customerportalbackend",
 		"/srv/mycompanyproductionwebapp",
+		"/srv/MyCompanyProductionWebApp2024",
 		"/var/www/html/application",
 		"/opt/myapp/releases/current",
 		"~/projects/internal-tooling-service",

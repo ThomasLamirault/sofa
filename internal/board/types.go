@@ -482,10 +482,10 @@ func validDeployPath(path string) bool {
 }
 
 // looksLikeHighEntropyToken catches credential-like path tokens without treating
-// long, lowercase words or separator-delimited directory names as credentials.
-// A high-entropy token must contain digits and either uppercase letters or no
-// separators; this preserves detection of opaque lowercase alphanumeric IDs while
-// allowing ordinary lowercase service names separated by -, _, or ..
+// long, human-readable names with a short numeric suffix as credentials. Opaque
+// mixed-case tokens need a meaningful share of uppercase letters and digits;
+// lowercase alphanumeric IDs need a higher digit share to distinguish them from
+// ordinary names such as CamelCase service directories followed by a year.
 func looksLikeHighEntropyToken(segment string) bool {
 	var token []rune
 	hasSeparator := false
@@ -494,20 +494,20 @@ func looksLikeHighEntropyToken(segment string) bool {
 			return false
 		}
 
-		var lower, upper, digit bool
+		var lowerCount, upperCount, digitCount int
 		counts := make(map[rune]int)
 		for _, r := range token {
 			switch {
 			case r >= 'a' && r <= 'z':
-				lower = true
+				lowerCount++
 			case r >= 'A' && r <= 'Z':
-				upper = true
+				upperCount++
 			case r >= '0' && r <= '9':
-				digit = true
+				digitCount++
 			}
 			counts[r]++
 		}
-		if !digit || (!upper && hasSeparator) {
+		if digitCount == 0 || (upperCount == 0 && hasSeparator) {
 			return false
 		}
 
@@ -517,7 +517,14 @@ func looksLikeHighEntropyToken(segment string) bool {
 			p := float64(count) / length
 			entropy -= p * math.Log2(p)
 		}
-		return entropy >= 3.5 && (lower || upper)
+		if entropy < 3.5 {
+			return false
+		}
+
+		if lowerCount > 0 && upperCount > 0 {
+			return float64(upperCount)/length >= 0.20 && float64(digitCount)/length >= 0.16
+		}
+		return float64(digitCount)/length >= 0.25
 	}
 
 	for _, r := range segment {
