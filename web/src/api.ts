@@ -8,6 +8,7 @@ import type {
   BulkApproveResult,
   Column,
   CreateTicketInput,
+  DeployTarget,
   FactoryManagerConfig,
   FactoryManagerState,
   GateDecision,
@@ -248,6 +249,10 @@ export const httpSofaAPI: SofaAPI = {
 
   listProjects(): Promise<Project[]> {
     return requestJSON<Project[]>("/api/projects");
+  },
+
+  listDeployTargets(): Promise<DeployTarget[]> {
+    return requestJSON<DeployTarget[]>("/api/deploy-targets");
   },
 
   createProject(input: ProjectInput): Promise<Project> {

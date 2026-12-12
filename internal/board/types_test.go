@@ -1,11 +1,37 @@
 package board_test
 
 import (
+	"encoding/json"
 	"errors"
 	"testing"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 )
+
+func TestTransitionGateRetainsDeployTargetID(t *testing.T) {
+	targetID := " target-prod "
+	gates, err := board.NormalizeTransitionGates(map[board.Stage]board.TransitionGate{
+		board.StageTest: {Mode: board.GateModeHuman, DeployTargetID: &targetID},
+	})
+	if err != nil {
+		t.Fatalf("normalize transition gates: %v", err)
+	}
+	if got := *gates[board.StageTest].DeployTargetID; got != "target-prod" {
+		t.Fatalf("expected deploy target ID to be trimmed, got %q", got)
+	}
+
+	encoded, err := json.Marshal(gates)
+	if err != nil {
+		t.Fatalf("marshal transition gates: %v", err)
+	}
+	var reloaded map[board.Stage]board.TransitionGate
+	if err := json.Unmarshal(encoded, &reloaded); err != nil {
+		t.Fatalf("unmarshal transition gates: %v", err)
+	}
+	if got := *reloaded[board.StageTest].DeployTargetID; got != "target-prod" {
+		t.Fatalf("expected reloaded deploy target ID, got %q", got)
+	}
+}
 
 func TestValidateDeploymentConfigRejectsSecretKeysAndEmbeddedSecrets(t *testing.T) {
 	rejected := []struct {

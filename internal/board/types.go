@@ -396,6 +396,14 @@ func NormalizeTransitionGates(in map[Stage]TransitionGate) (map[Stage]Transition
 			return nil, ErrInvalidInput
 		}
 		g.Criteria = strings.TrimSpace(g.Criteria)
+		if g.DeployTargetID != nil {
+			trimmed := strings.TrimSpace(*g.DeployTargetID)
+			if trimmed == "" {
+				g.DeployTargetID = nil
+			} else {
+				g.DeployTargetID = &trimmed
+			}
+		}
 		if g.Mode != GateModeAgentProfile {
 			g.AgentProfileID = nil
 		} else if g.AgentProfileID == nil || strings.TrimSpace(*g.AgentProfileID) == "" {
