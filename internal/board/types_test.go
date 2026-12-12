@@ -34,6 +34,13 @@ func TestValidateDeploymentConfigRejectsSecretKeysAndEmbeddedSecrets(t *testing.
 		{name: "high-entropy token", config: map[string]any{"host": "a8F2kL9mQ4vX7pR3zT6wB1nH5cD0sG8j"}},
 		{name: "bearer header value", config: map[string]any{"endpoint": "Bearer my-secret"}},
 		{name: "url with password", config: map[string]any{"endpoint": "https://admin:hunter2@example.com"}},
+		{name: "lowercase hex token in path", config: map[string]any{"path": "/srv/3f9a2c7b1d8e4f60a9b7c5d3e1f2a4b6"}},
+		{name: "lowercase alphanumeric token in path", config: map[string]any{"path": "/srv/k3j9d8f7g6h5j4k2m1n0"}},
+		{name: "hyphenated token in path", config: map[string]any{"path": "/srv/xK9p-L2qW7zR4mTab"}},
+		{name: "underscored token in path", config: map[string]any{"path": "/srv/xK9p_L2qW7zR4mTab"}},
+		{name: "dotted token in path", config: map[string]any{"path": "/srv/xK9p.L2qW7zR4mTab"}},
+		{name: "short token in path", config: map[string]any{"path": "/srv/xK9pL2qW7zR4mTa"}},
+		{name: "repeated token pattern in path", config: map[string]any{"path": "/srv/aB3aB3aB3aB3aB3aB3a"}},
 	}
 
 	for _, tc := range rejected {
@@ -87,12 +94,23 @@ func TestValidateDeploymentConfigAllowsOrdinaryHostAndPathValues(t *testing.T) {
 	}
 }
 
+func TestValidateDeploymentConfigAllowsHomeRelativeDeploymentPath(t *testing.T) {
+	cfg := board.ProjectDeploymentConfig{
+		TargetType: board.DeployTargetSSH,
+		Config:     map[string]any{"path": "~/applications/sofa"},
+	}
+	if err := cfg.NormalizeAndValidate(); err != nil {
+		t.Fatalf("expected home-relative deployment path to pass validation, got: %v", err)
+	}
+}
+
 func TestValidateDeploymentConfigAllowsLegitimateNonSecretKeys(t *testing.T) {
 	cfg := board.ProjectDeploymentConfig{
 		TargetType: board.DeployTargetSSH,
 		Config: map[string]any{
 			"host":        "10.0.0.5",
 			"user":        "deploy",
+			"path":        "/srv/deploy",
 			"port":        22,
 			"region":      "eu-west-3",
 			"author":      "bob",
