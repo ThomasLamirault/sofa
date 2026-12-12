@@ -31,6 +31,15 @@ func TestValidateDeploymentConfigRejectsSecretKeysAndEmbeddedSecrets(t *testing.
 		{name: "aws key value", config: map[string]any{"host": "AKIAIOSFODNN7EXAMPLE"}},
 		{name: "bearer header value", config: map[string]any{"endpoint": "Bearer my-secret"}},
 		{name: "url with password", config: map[string]any{"endpoint": "https://admin:hunter2@example.com"}},
+		{name: "malformed port", config: map[string]any{"port": "+22"}},
+		{name: "unlisted bastion key", config: map[string]any{"bastion": "Tr0ub4dor&3"}},
+		{name: "suffixed jump host", config: map[string]any{"jump_host": "xK9#pL2!qW7zR4mT"}},
+		{name: "suffixed proxy host", config: map[string]any{"proxy_host": "P@ssw0rd!"}},
+		{name: "suffixed database host", config: map[string]any{"database_host": "Tr0ub4dor&3"}},
+		{name: "suffixed bastion user", config: map[string]any{"bastion_user": "P@ssw0rd!"}},
+		{name: "suffixed deploy region", config: map[string]any{"deploy_region": "Tr0ub4dor&3"}},
+		{name: "unlisted notes", config: map[string]any{"notes": "xK9#pL2!qW7zR4mT"}},
+		{name: "unlisted hostname suffix", config: map[string]any{"hostname_suffix": "Tr0ub4dor&3"}},
 	}
 
 	for _, tc := range rejected {
@@ -59,14 +68,19 @@ func TestValidateDeploymentConfigAllowsLegitimateNonSecretKeys(t *testing.T) {
 	cfg := board.ProjectDeploymentConfig{
 		TargetType: board.DeployTargetSSH,
 		Config: map[string]any{
-			"host":        "10.0.0.5",
-			"user":        "deploy",
-			"port":        22,
-			"region":      "eu-west-3",
-			"author":      "bob",
-			"auth_method": "key",
-			"max_tokens":  4096,
-			"secret_name": "prod-ssh-key",
+			"host":          "10.0.0.5",
+			"user":          "deploy",
+			"port":          22,
+			"region":        "eu-west-3",
+			"author":        "bob",
+			"auth_method":   "key",
+			"max_tokens":    4096,
+			"secret_name":   "prod-ssh-key",
+			"jump_host":     "bastion.example.com",
+			"bastion_user":  "deploy",
+			"deploy_region": "eu-west-3",
+			"api_endpoint":  "https://deploy.example.com/v1",
+			"remote_path":   "/srv/sofa/app",
 			"nested": map[string]any{
 				"author":      "alice",
 				"auth_method": "oidc",

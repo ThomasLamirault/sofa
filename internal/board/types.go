@@ -2,7 +2,9 @@ package board
 
 import (
 	"errors"
+	"net"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -450,49 +452,250 @@ func (c *ProjectDeploymentConfig) NormalizeAndValidate() error {
 	return nil
 }
 
-// ValidateDeploymentConfig rejects secret-like keys and embedded credential values
-// inside deployment connection configs (including nested objects and arrays) while
-// permitting legitimate non-secret settings such as author, auth_method, max_tokens,
-// and secret_name.
+// ValidateDeploymentConfig only accepts structured connection fields and a small set
+// of non-secret metadata fields. This intentionally rejects arbitrary string fields:
+// they otherwise provide a free-form route for credentials into storage and prompts.
 func ValidateDeploymentConfig(config map[string]any) error {
-	for k, v := range config {
-		if isSecretConfigKey(k) {
+	for key, value := range config {
+		if isSecretConfigKey(key) {
 			return ErrInvalidInput
 		}
-		if err := validateConfigValue(v); err != nil {
+		if err := validateDeploymentConfigField(key, value); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateConfigValue(v any) error {
-	switch val := v.(type) {
-	case string:
-		if looksLikeEmbeddedSecret(val) {
+func validateDeploymentConfigField(key string, value any) error {
+	field := connectionConfigField(key)
+	if field != "" {
+		if text, ok := value.(string); ok && looksLikeEmbeddedSecret(text) {
+			return ErrInvalidInput
+		}
+		if !validConnectionConfigField(field, value) {
 			return ErrInvalidInput
 		}
 		return nil
-	case map[string]any:
-		return ValidateDeploymentConfig(val)
-	case []any:
-		for _, item := range val {
-			if err := validateConfigValue(item); err != nil {
-				return err
-			}
+	}
+
+	words := splitKeyWords(key)
+	name := strings.Join(words, "_")
+	switch name {
+	case "author", "auth_method", "secret_name":
+		text, ok := value.(string)
+		if !ok || looksLikeEmbeddedSecret(text) || !validSimpleConfigString(text) {
+			return ErrInvalidInput
 		}
 		return nil
-	case []string:
-		for _, item := range val {
-			if looksLikeEmbeddedSecret(item) {
-				return ErrInvalidInput
-			}
+	case "max_tokens":
+		if !validConfigInteger(value, 0, 1_000_000) {
+			return ErrInvalidInput
 		}
-		return nil
-	default:
 		return nil
 	}
+
+	// Permit containers only when all their leaves are independently validated.
+	// Scalar values under unrecognized keys are never accepted.
+	switch nested := value.(type) {
+	case map[string]any:
+		return ValidateDeploymentConfig(nested)
+	case []any:
+		for _, item := range nested {
+			if itemMap, ok := item.(map[string]any); ok {
+				if err := ValidateDeploymentConfig(itemMap); err != nil {
+					return err
+				}
+				continue
+			}
+			return ErrInvalidInput
+		}
+	case []string:
+		return ErrInvalidInput
+	default:
+		return ErrInvalidInput
+	}
+	return nil
 }
+
+func connectionConfigField(key string) string {
+	words := splitKeyWords(key)
+	if len(words) == 0 {
+		return ""
+	}
+	last := words[len(words)-1]
+	switch last {
+	case "host", "hostname", "server", "user", "username", "path", "region", "endpoint", "address", "port":
+		return last
+	default:
+		return ""
+	}
+}
+
+func validConnectionConfigField(field string, value any) bool {
+	switch field {
+	case "port":
+		if text, ok := value.(string); ok {
+			return validPort(text)
+		}
+		return validConfigInteger(value, 1, 65535)
+	case "user", "username":
+		text, ok := value.(string)
+		return ok && validUsername(text)
+	case "path":
+		text, ok := value.(string)
+		return ok && validConfigPath(text)
+	case "region":
+		text, ok := value.(string)
+		return ok && validRegion(text)
+	case "endpoint":
+		text, ok := value.(string)
+		return ok && validEndpoint(text)
+	case "host", "hostname", "server", "address":
+		text, ok := value.(string)
+		return ok && validHost(text)
+	default:
+		return false
+	}
+}
+
+func validPort(value string) bool {
+	if value == "" {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		if !isASCIIDigit(value[i]) {
+			return false
+		}
+	}
+	port, err := strconv.Atoi(value)
+	return err == nil && port > 0 && port <= 65535
+}
+
+func validConfigInteger(value any, min, max int64) bool {
+	var n int64
+	switch number := value.(type) {
+	case int:
+		n = int64(number)
+	case int32:
+		n = int64(number)
+	case int64:
+		n = number
+	case float64:
+		if number != float64(int64(number)) {
+			return false
+		}
+		n = int64(number)
+	default:
+		return false
+	}
+	return n >= min && n <= max
+}
+
+func validUsername(value string) bool {
+	if value == "" || len(value) > 64 || !isASCIIAlpha(value[0]) && value[0] != '_' {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '_' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return true
+}
+
+func validRegion(value string) bool {
+	if value == "" || len(value) > 128 || !isASCIIDigit(value[0]) && !isASCIIAlpha(value[0]) {
+		return false
+	}
+	last := value[len(value)-1]
+	if !isASCIIAlpha(last) && !isASCIIDigit(last) {
+		return false
+	}
+	for i := 1; i < len(value)-1; i++ {
+		c := value[i]
+		if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+func validSimpleConfigString(value string) bool {
+	if value == "" || len(value) > 256 || !isASCIIAlpha(value[0]) && !isASCIIDigit(value[0]) {
+		return false
+	}
+	for i := 1; i < len(value); i++ {
+		c := value[i]
+		if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '_' && c != '-' && c != '.' && c != ':' && c != '/' {
+			return false
+		}
+	}
+	return true
+}
+
+func validConfigPath(value string) bool {
+	if value == "" || len(value) > 1024 || strings.Contains(value, "..") {
+		return false
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '/' && c != '_' && c != '-' && c != '.' && c != '~' {
+			return false
+		}
+	}
+	return true
+}
+
+func validEndpoint(value string) bool {
+	if validHost(value) {
+		return true
+	}
+	parsed, err := url.Parse(value)
+	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" || parsed.Opaque != "" {
+		return false
+	}
+	path := parsed.EscapedPath()
+	return parsed.Host != "" && validHost(parsed.Host) && (path == "" || validConfigPath(path))
+}
+
+func validHost(value string) bool {
+	if value == "" || strings.TrimSpace(value) != value {
+		return false
+	}
+	if net.ParseIP(value) != nil || len(value) > 2 && value[0] == '[' && value[len(value)-1] == ']' && net.ParseIP(value[1:len(value)-1]) != nil {
+		return true
+	}
+	host := value
+	if parsedHost, port, err := net.SplitHostPort(value); err == nil {
+		if !validPort(port) {
+			return false
+		}
+		host = parsedHost
+	}
+	if net.ParseIP(host) != nil {
+		return true
+	}
+	if len(host) == 0 || len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if len(label) == 0 || len(label) > 63 || !isASCIIAlpha(label[0]) && !isASCIIDigit(label[0]) || !isASCIIAlpha(label[len(label)-1]) && !isASCIIDigit(label[len(label)-1]) {
+			return false
+		}
+		for i := 1; i < len(label)-1; i++ {
+			c := label[i]
+			if !isASCIIAlpha(c) && !isASCIIDigit(c) && c != '-' {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func isASCIIAlpha(c byte) bool { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+func isASCIIDigit(c byte) bool { return c >= '0' && c <= '9' }
 
 func isSecretConfigKey(key string) bool {
 	words := splitKeyWords(key)
