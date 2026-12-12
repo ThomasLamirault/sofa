@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
+	"github.com/ThomasLamirault/SoFa/internal/deploy"
 )
 
 const (
@@ -170,7 +171,7 @@ func buildDeterministicFinalReport(t board.Ticket, latest map[string]board.Artif
 	return b.String()
 }
 
-func (s *Server) indexRunArtifacts(ctx context.Context, ticketID, runID string, stage board.Stage, artifactDir string) {
+func (s *Server) indexRunArtifacts(ctx context.Context, ticketID, runID string, stage board.Stage, artifactDir string, secrets []string) {
 	entries, err := os.ReadDir(artifactDir)
 	if err != nil {
 		return
@@ -185,11 +186,15 @@ func (s *Server) indexRunArtifacts(ctx context.Context, ticketID, runID string, 
 		if err != nil {
 			continue
 		}
-		_, _ = s.store.SaveArtifact(ctx, ticketID, runID, stage, kind, fullPath, string(raw))
+		content := deploy.RedactSecretValues(string(raw), secrets)
+		if content != string(raw) {
+			_ = os.WriteFile(fullPath, []byte(content), 0o644)
+		}
+		_, _ = s.store.SaveArtifact(ctx, ticketID, runID, stage, kind, fullPath, content)
 
 		if kind == ArtifactTestMetrics {
 			var metrics board.TestMetrics
-			if err := json.Unmarshal(raw, &metrics); err == nil {
+			if err := json.Unmarshal([]byte(content), &metrics); err == nil {
 				metrics.Normalize()
 				_ = s.store.UpdateTicketDelivery(ctx, ticketID, "", "", &metrics)
 				s.events.publish("ticket.updated", map[string]any{"id": ticketID, "test_metrics": metrics})

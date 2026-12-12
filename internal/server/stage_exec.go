@@ -18,6 +18,7 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/skills"
+	"github.com/ThomasLamirault/SoFa/internal/vault"
 )
 
 func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
@@ -418,6 +419,11 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	env["SOFA_BUG_TICKET_URL"] = fmt.Sprintf("%s/api/internal/runs/%s/bug-tickets", s.getBridgeBaseURL(), run.ID)
 	env["SOFA_BRIDGE_TOKEN"] = bridgeToken
 
+	failDeployRuntime := func(err error) (board.StageRun, *activeSession, error) {
+		_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
+		s.events.publish("ticket.updated", map[string]any{"id": t.ID, "execution_status": board.StatusFailed})
+		return board.StageRun{}, nil, err
+	}
 	deployCleanup := func() {}
 	var deployPrompt string
 	if t.Stage == board.StageDeploy && project != nil && project.DeploymentConfig != nil {
@@ -433,13 +439,21 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 			DefaultRepository:   project.Repository,
 		}
 		var fetcher deploy.SecretFetcher
+		allRedactionSecrets := append([]string(nil), secretValues...)
 		if s.vault != nil {
 			fetcher = s.vault.GetSecret
+			vaultSecrets, listErr := s.allVaultSecretValues(ctx)
+			if listErr != nil {
+				if !errors.Is(listErr, vault.ErrLocked) || len(config.AllowedSecrets) > 0 {
+					return failDeployRuntime(errors.New("unable to enumerate Vault secrets for deploy redaction"))
+				}
+			} else {
+				allRedactionSecrets = append(allRedactionSecrets, vaultSecrets...)
+			}
 		}
-		rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher)
+		rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher, allRedactionSecrets...)
 		if rtErr != nil {
-			_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, rtErr.Error(), true)
-			return board.StageRun{}, nil, rtErr
+			return failDeployRuntime(rtErr)
 		}
 		deployCleanup = cleanup
 		if target.RequireConfirmation {
@@ -503,6 +517,8 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 
 	logFilePath := filepath.Join(filepath.Dir(artifactDir), "terminal.log")
+	systemPrompt := deploy.RedactSecretValues(strings.Join(sysPromptParts, "\n\n"), secretValues)
+	initialPrompt := deploy.RedactSecretValues(initialBuilder.String(), secretValues)
 	sess, err := s.runner.Start(context.Background(), runner.RunSpec{
 		RunID:        run.ID,
 		SessionID:    sessionID,
@@ -514,8 +530,8 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		BaseURL:      profile.BaseURL,
 		Thinking:     profile.ThinkingLevel,
 		Skills:       profile.SelectedSkills,
-		SystemPrompt: strings.Join(sysPromptParts, "\n\n"),
-		InitialInput: initialBuilder.String(),
+		SystemPrompt: systemPrompt,
+		InitialInput: initialPrompt,
 		Env:          env,
 		SecretValues: secretValues,
 	})
@@ -526,17 +542,18 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 
 	active := &activeSession{
-		runID:       run.ID,
-		ticketID:    t.ID,
-		stage:       t.Stage,
-		artifactDir: artifactDir,
-		repoDir:     ws.RepoDir,
-		repoURL:     effectiveRepo,
-		branch:      ws.Branch,
-		githubToken: githubToken,
-		tokenBudget: profile.TokenBudget,
-		session:     sess,
-		turnDoneCh:  make(chan board.ExecutionStatus, 1),
+		runID:        run.ID,
+		ticketID:     t.ID,
+		stage:        t.Stage,
+		artifactDir:  artifactDir,
+		repoDir:      ws.RepoDir,
+		repoURL:      effectiveRepo,
+		branch:       ws.Branch,
+		githubToken:  githubToken,
+		secretValues: append([]string(nil), secretValues...),
+		tokenBudget:  profile.TokenBudget,
+		session:      sess,
+		turnDoneCh:   make(chan board.ExecutionStatus, 1),
 	}
 
 	s.terminals.mu.Lock()
@@ -576,7 +593,7 @@ func (s *Server) finalizeArtifactsAndGitOps(ctx context.Context, active *activeS
 	active.artifactsSaved = true
 	active.mu.Unlock()
 
-	s.indexRunArtifacts(ctx, active.ticketID, active.runID, active.stage, active.artifactDir)
+	s.indexRunArtifacts(ctx, active.ticketID, active.runID, active.stage, active.artifactDir, active.secretValues)
 
 	// Per ARCHITECTURE.md §5: commit, push, and Draft PR run on Implement stage only.
 	if active.stage == board.StageImplement && active.repoURL != "" {

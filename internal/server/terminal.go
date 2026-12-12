@@ -26,10 +26,11 @@ type activeSession struct {
 	artifactDir string
 	repoDir     string
 	repoURL     string
-	branch      string
-	githubToken string
-	tokenBudget int
-	session     runner.Session
+	branch       string
+	githubToken  string
+	secretValues []string
+	tokenBudget  int
+	session      runner.Session
 
 	mu             sync.RWMutex
 	waitingInput   bool

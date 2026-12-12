@@ -70,3 +70,101 @@ func TestPrepareRuntimeMaterializesSSHKey0600BuildsPromptAndCleansUp(t *testing.
 		t.Fatalf("expected SSH key file %s to be deleted after cleanup", keyPath)
 	}
 }
+
+func TestPrepareRuntimeRedactsVaultValuesNotAllowedByTarget(t *testing.T) {
+	const lateVaultSecret = "corp-host-01"
+	target := board.DeployTarget{
+		Name:         "late",
+		TargetType:   "ssh",
+		Config:       map[string]any{"host": lateVaultSecret},
+		Instructions: "Connect to " + lateVaultSecret,
+	}
+
+	rt, cleanup, err := deploy.PrepareRuntime(context.Background(), target, nil, lateVaultSecret)
+	if err != nil {
+		t.Fatalf("PrepareRuntime failed: %v", err)
+	}
+	defer cleanup()
+
+	if strings.Contains(rt.PromptContext, lateVaultSecret) {
+		t.Fatalf("prompt context leaked an unallowed Vault value: %s", rt.PromptContext)
+	}
+	if !strings.Contains(rt.PromptContext, "[REDACTED]") {
+		t.Fatalf("expected the Vault value to be redacted, got: %s", rt.PromptContext)
+	}
+	if len(rt.SecretValues) != 1 || rt.SecretValues[0] != lateVaultSecret {
+		t.Fatalf("expected all current Vault values to be available for log redaction, got %q", rt.SecretValues)
+	}
+	for name, value := range rt.Env {
+		if value == lateVaultSecret {
+			t.Fatalf("unallowed Vault value was exposed through %s", name)
+		}
+	}
+}
+
+func TestPrepareRuntimeRedactsJSONEscapedVaultValues(t *testing.T) {
+	cases := []struct {
+		name      string
+		secret    string
+		forbidden []string
+	}{
+		{
+			name:      "ampersand",
+			secret:    `corp&host-01`,
+			forbidden: []string{`corp&host-01`, `corp\u0026host-01`},
+		},
+		{
+			name:      "angle-brackets",
+			secret:    `corp<host>`,
+			forbidden: []string{`corp<host>`, `corp\u003chost\u003e`},
+		},
+		{
+			name:      "double-quote",
+			secret:    `corp"host`,
+			forbidden: []string{`corp"host`, `corp\"host`},
+		},
+		{
+			name:      "backslash",
+			secret:    `corp\host`,
+			forbidden: []string{`corp\host`, `corp\\host`},
+		},
+		{
+			name:      "combined",
+			secret:    `a&b<c>"d\e`,
+			forbidden: []string{`a&b<c>"d\e`, `a\u0026b\u003cc\u003e\"d\\e`, `a&b<c>\"d\\e`},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := board.DeployTarget{
+				Name:       "p",
+				TargetType: "ssh",
+				Config: map[string]any{
+					"host":   tc.secret,
+					"nested": map[string]any{"items": []any{"prefix-" + tc.secret + "-suffix"}},
+				},
+				Instructions: "Deploy to " + tc.secret,
+			}
+
+			rt, cleanup, err := deploy.PrepareRuntime(context.Background(), target, nil, tc.secret)
+			if err != nil {
+				t.Fatalf("PrepareRuntime failed: %v", err)
+			}
+			defer cleanup()
+
+			for _, leak := range tc.forbidden {
+				if strings.Contains(rt.PromptContext, leak) {
+					t.Fatalf("prompt context leaked %q:\n%s", leak, rt.PromptContext)
+				}
+			}
+			if !strings.Contains(rt.PromptContext, "[REDACTED]") {
+				t.Fatalf("expected [REDACTED] in prompt context:\n%s", rt.PromptContext)
+			}
+			// Ensure original target.Config map was not mutated in-place.
+			if target.Config["host"] != tc.secret {
+				t.Fatalf("PrepareRuntime mutated target.Config in place")
+			}
+		})
+	}
+}

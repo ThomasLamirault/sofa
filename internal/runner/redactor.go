@@ -2,13 +2,16 @@ package runner
 
 import (
 	"bytes"
+	"encoding/json"
 	"sort"
+	"strings"
 )
 
 const redactedPlaceholder = "[REDACTED]"
 
-// SecretRedactor redacts configured secret values from streaming byte chunks,
-// holding a small tail window so secrets split across chunk boundaries never leak.
+// SecretRedactor redacts configured secret values (including JSON-escaped forms)
+// from streaming byte chunks, holding a small tail window so secrets split across
+// chunk boundaries never leak.
 type SecretRedactor struct {
 	secrets [][]byte
 	maxLen  int
@@ -16,21 +19,39 @@ type SecretRedactor struct {
 }
 
 func NewSecretRedactor(values []string) *SecretRedactor {
-	seen := make(map[string]struct{}, len(values))
+	seen := make(map[string]struct{}, len(values)*3)
 	var secrets [][]byte
 	maxLen := 0
-	for _, v := range values {
+	add := func(v string) {
 		if v == "" {
-			continue
+			return
 		}
 		if _, ok := seen[v]; ok {
-			continue
+			return
 		}
 		seen[v] = struct{}{}
 		b := []byte(v)
 		secrets = append(secrets, b)
 		if len(b) > maxLen {
 			maxLen = len(b)
+		}
+	}
+	for _, v := range values {
+		if v == "" {
+			continue
+		}
+		add(v)
+		if encoded, err := json.Marshal(v); err == nil && len(encoded) >= 2 {
+			add(string(encoded[1 : len(encoded)-1]))
+		}
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(v); err == nil {
+			trimmed := strings.TrimSuffix(buf.String(), "\n")
+			if len(trimmed) >= 2 {
+				add(trimmed[1 : len(trimmed)-1])
+			}
 		}
 	}
 	// Replace longer secrets first to avoid partial substring matches.
