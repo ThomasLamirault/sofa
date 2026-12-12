@@ -133,16 +133,16 @@ func (s *Server) getBridgeBaseURL() string {
 func (s *Server) stopTicketSession(ticketID string) {
 	s.terminals.mu.Lock()
 	prev := s.terminals.sessions[ticketID]
-	var cancelPending context.CancelFunc
-	for _, pending := range s.terminals.confirmations {
+	var cancelPending []context.CancelFunc
+	for runID, pending := range s.terminals.confirmations {
 		if pending.ticketID == ticketID {
-			cancelPending = pending.cancel
-			break
+			cancelPending = append(cancelPending, pending.cancel)
+			delete(s.terminals.confirmations, runID)
 		}
 	}
 	s.terminals.mu.Unlock()
-	if cancelPending != nil {
-		cancelPending()
+	for _, cancel := range cancelPending {
+		cancel()
 	}
 	if prev != nil {
 		prev.markCancelled()
