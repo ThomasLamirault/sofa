@@ -12,6 +12,7 @@ web/dist/*
 web/bundle/*
 !web/bundle/.gitkeep
 web/.vite/
+web/coverage/
 tools/laya-gate/node_modules/
 *.tsbuildinfo
 
