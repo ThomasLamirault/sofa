@@ -31,6 +31,10 @@ func TestValidateDeploymentConfigRejectsSecretKeysAndEmbeddedSecrets(t *testing.
 		{name: "aws key value", config: map[string]any{"host": "AKIAIOSFODNN7EXAMPLE"}},
 		{name: "bearer header value", config: map[string]any{"endpoint": "Bearer my-secret"}},
 		{name: "url with password", config: map[string]any{"endpoint": "https://admin:hunter2@example.com"}},
+		{name: "mixed-case token in path", config: map[string]any{"path": "/srv/xK9pL2qW7zR4mTab"}},
+		{name: "lowercase hex token in path", config: map[string]any{"path": "/srv/3f9a2c7b1d8e4f60a9b7c5d3e1f2a4b6"}},
+		{name: "lowercase alphanumeric token in path", config: map[string]any{"path": "/srv/k3j9d8f7g6h5j4k2m1n0"}},
+		{name: "separated token in path", config: map[string]any{"path": "/srv/xK9p-L2qW7zR4mTab"}},
 	}
 
 	for _, tc := range rejected {
@@ -56,6 +60,27 @@ func TestValidateDeploymentConfigRejectsSecretKeysAndEmbeddedSecrets(t *testing.
 }
 
 func TestValidateDeploymentConfigAllowsLegitimateNonSecretKeys(t *testing.T) {
+	for _, path := range []string{
+		"/srv/backend_api_service_worker",
+		"/srv/deploy-production-service-v2",
+		"/home/deploy/apps/customerportalbackend",
+		"/srv/mycompanyproductionwebapp",
+		"/var/www/html/application",
+		"/opt/myapp/releases/current",
+		"~/projects/internal-tooling-service",
+		"/srv/app/releases/20240512123456",
+	} {
+		t.Run("deployment path "+path, func(t *testing.T) {
+			cfg := board.ProjectDeploymentConfig{
+				TargetType: board.DeployTargetSSH,
+				Config:     map[string]any{"path": path},
+			}
+			if err := cfg.NormalizeAndValidate(); err != nil {
+				t.Fatalf("expected legitimate deployment path %q to pass validation, got: %v", path, err)
+			}
+		})
+	}
+
 	cfg := board.ProjectDeploymentConfig{
 		TargetType: board.DeployTargetSSH,
 		Config: map[string]any{

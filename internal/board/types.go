@@ -2,6 +2,7 @@ package board
 
 import (
 	"errors"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -459,11 +460,81 @@ func ValidateDeploymentConfig(config map[string]any) error {
 		if isSecretConfigKey(k) {
 			return ErrInvalidInput
 		}
+		if strings.EqualFold(strings.TrimSpace(k), "path") {
+			if path, ok := v.(string); ok && !validDeployPath(path) {
+				return ErrInvalidInput
+			}
+		}
 		if err := validateConfigValue(v); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func validDeployPath(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if looksLikeHighEntropyToken(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeHighEntropyToken catches credential-like path tokens without treating
+// long, lowercase words or separator-delimited directory names as credentials.
+// A high-entropy token must contain digits and either uppercase letters or no
+// separators; this preserves detection of opaque lowercase alphanumeric IDs while
+// allowing ordinary lowercase service names separated by -, _, or ..
+func looksLikeHighEntropyToken(segment string) bool {
+	var token []rune
+	hasSeparator := false
+	checkToken := func() bool {
+		if len(token) < 16 {
+			return false
+		}
+
+		var lower, upper, digit bool
+		counts := make(map[rune]int)
+		for _, r := range token {
+			switch {
+			case r >= 'a' && r <= 'z':
+				lower = true
+			case r >= 'A' && r <= 'Z':
+				upper = true
+			case r >= '0' && r <= '9':
+				digit = true
+			}
+			counts[r]++
+		}
+		if !digit || (!upper && hasSeparator) {
+			return false
+		}
+
+		entropy := 0.0
+		length := float64(len(token))
+		for _, count := range counts {
+			p := float64(count) / length
+			entropy -= p * math.Log2(p)
+		}
+		return entropy >= 3.5 && (lower || upper)
+	}
+
+	for _, r := range segment {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			token = append(token, r)
+		case r == '-' || r == '_' || r == '.':
+			hasSeparator = true
+		default:
+			if checkToken() {
+				return true
+			}
+			token = nil
+			hasSeparator = false
+		}
+	}
+	return checkToken()
 }
 
 func validateConfigValue(v any) error {
