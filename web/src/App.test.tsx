@@ -31,6 +31,7 @@ function makeInMemoryAPI(
     discoveredSkills?: Skill[];
     artifacts?: Artifact[];
     decisions?: import("./types").GateDecision[];
+    deployTargets?: import("./types").DeployTarget[];
   },
 ): {
   api: SofaAPI;
@@ -51,6 +52,7 @@ function makeInMemoryAPI(
   const profiles: AgentProfile[] = [];
   const artifacts: Artifact[] = opts?.artifacts ? [...opts.artifacts] : [];
   const projects: import("./types").Project[] = [];
+  const deployTargets = opts?.deployTargets ?? [];
 
   const columns: Omit<Column, "tickets">[] = [
     { id: "col-draft", board_id: "board-1", stage: "draft", name: "Draft", position: 0, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
@@ -256,6 +258,9 @@ function makeInMemoryAPI(
     },
     async listProjects() {
       return projects.map((p) => ({ ...p, variable_names: [...p.variable_names] }));
+    },
+    async listDeployTargets() {
+      return [...deployTargets];
     },
     async createProject(input) {
       const p = {
@@ -722,6 +727,53 @@ describe("SoFa Kanban Board", () => {
     const draftCol = screen.getByRole("region", { name: "Draft" });
     expect(await within(draftCol).findByText("Add dark theme")).toBeInTheDocument();
     expect(within(draftCol).getByText("SoFa App")).toBeInTheDocument();
+  });
+
+  it("saves and reloads the Test → Deploy target without showing selectors on other gates", async () => {
+    const user = userEvent.setup();
+    const target = {
+      id: "target-prod",
+      name: "Production",
+      target_type: "ssh" as const,
+      config: {},
+      instructions: "",
+      require_confirmation: true,
+      allowed_secrets: [],
+      default_repository: "",
+      created_at: "2026-12-12T00:00:00Z",
+      updated_at: "2026-12-12T00:00:00Z",
+    };
+    const { api } = makeInMemoryAPI([], { deployTargets: [target] });
+
+    const app = render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^projects$/i }));
+    const projectsPanel = await screen.findByRole("region", { name: /projects/i });
+
+    await user.type(within(projectsPanel).getByLabelText(/project name/i), "Deployments");
+    await user.click(within(projectsPanel).getByRole("button", { name: /create project/i }));
+
+    const testDeployTarget = await within(projectsPanel).findByLabelText(
+      /deployments test → deploy deploy target/i,
+    );
+    expect(within(projectsPanel).queryByLabelText(/deployments draft → design deploy target/i)).not.toBeInTheDocument();
+    expect(within(projectsPanel).queryByLabelText(/deployments design → implement deploy target/i)).not.toBeInTheDocument();
+    expect(within(projectsPanel).queryByLabelText(/deployments implement → test deploy target/i)).not.toBeInTheDocument();
+    expect(within(projectsPanel).queryByLabelText(/deployments deploy → done deploy target/i)).not.toBeInTheDocument();
+    expect(within(testDeployTarget).getByRole("option", { name: "None" })).toHaveValue("");
+    expect(within(testDeployTarget).getByRole("option", { name: "Production" })).toHaveValue("target-prod");
+
+    await user.selectOptions(testDeployTarget, "target-prod");
+    await user.click(within(projectsPanel).getByRole("button", { name: /save transition gates/i }));
+    expect(await within(projectsPanel).findByText(/transition gates saved/i)).toBeInTheDocument();
+    expect((await api.listProjects())[0].transition_gates?.test?.deploy_target_id).toBe("target-prod");
+
+    app.unmount();
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^projects$/i }));
+    const reloadedPanel = await screen.findByRole("region", { name: /projects/i });
+    expect(await within(reloadedPanel).findByLabelText(/deployments test → deploy deploy target/i)).toHaveValue("target-prod");
   });
 
   it("does not expose deploy target selectors on agent profiles", async () => {

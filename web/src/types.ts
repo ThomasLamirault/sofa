@@ -21,6 +21,7 @@ export interface TransitionGate {
   fallback_stage: Stage;
   confidence_threshold: number;
   criteria: string;
+  deploy_target_id?: string | null;
 }
 
 export interface GateDecision {
@@ -292,6 +293,19 @@ export interface AppSettings {
   repositories_root: string;
 }
 
+export interface DeployTarget {
+  id: string;
+  name: string;
+  target_type: "ssh" | "lightsail" | "docker-host" | "custom";
+  config: Record<string, unknown>;
+  instructions: string;
+  require_confirmation: boolean;
+  allowed_secrets: string[];
+  default_repository: string;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface ProjectDeploymentConfig {
   target_type: "ssh" | "lightsail" | "docker-host" | "custom";
   config: Record<string, unknown>;
@@ -366,6 +380,7 @@ export interface SofaAPI {
   updateSettings(input: AppSettings): Promise<AppSettings>;
 
   listProjects(): Promise<Project[]>;
+  listDeployTargets(): Promise<DeployTarget[]>;
   createProject(input: ProjectInput): Promise<Project>;
   updateProject(id: string, input: UpdateProjectInput): Promise<Project>;
   deleteProject(id: string): Promise<void>;

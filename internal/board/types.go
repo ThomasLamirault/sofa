@@ -2,6 +2,7 @@ package board
 
 import (
 	"errors"
+	"math"
 	"net"
 	"net/url"
 	"strconv"
@@ -366,6 +367,7 @@ const (
 type TransitionGate struct {
 	Mode                TransitionGateMode `json:"mode"`
 	AgentProfileID      *string            `json:"agent_profile_id,omitempty"`
+	DeployTargetID      *string            `json:"deploy_target_id,omitempty"`
 	FallbackStage       Stage              `json:"fallback_stage"`
 	ConfidenceThreshold float64            `json:"confidence_threshold"`
 	Criteria            string             `json:"criteria"`
@@ -396,6 +398,14 @@ func NormalizeTransitionGates(in map[Stage]TransitionGate) (map[Stage]Transition
 			return nil, ErrInvalidInput
 		}
 		g.Criteria = strings.TrimSpace(g.Criteria)
+		if g.DeployTargetID != nil {
+			trimmed := strings.TrimSpace(*g.DeployTargetID)
+			if trimmed == "" {
+				g.DeployTargetID = nil
+			} else {
+				g.DeployTargetID = &trimmed
+			}
+		}
 		if g.Mode != GateModeAgentProfile {
 			g.AgentProfileID = nil
 		} else if g.AgentProfileID == nil || strings.TrimSpace(*g.AgentProfileID) == "" {
@@ -403,6 +413,12 @@ func NormalizeTransitionGates(in map[Stage]TransitionGate) (map[Stage]Transition
 		} else {
 			trimmed := strings.TrimSpace(*g.AgentProfileID)
 			g.AgentProfileID = &trimmed
+		}
+		if st != StageTest || g.DeployTargetID == nil || strings.TrimSpace(*g.DeployTargetID) == "" {
+			g.DeployTargetID = nil
+		} else {
+			trimmed := strings.TrimSpace(*g.DeployTargetID)
+			g.DeployTargetID = &trimmed
 		}
 		out[st] = g
 	}
@@ -465,6 +481,80 @@ func ValidateDeploymentConfig(config map[string]any) error {
 		}
 	}
 	return nil
+}
+
+func validDeployPath(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if looksLikeHighEntropyPathSegment(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeHighEntropyPathSegment rejects long, high-entropy path components without
+// requiring mixed case. Hyphens, underscores, and dots are ignored while scanning
+// so token fragments separated by common path-name punctuation are checked together.
+// This intentionally favors catching credential-like values over accepting long,
+// unusual directory names; such paths may need a narrower naming convention.
+func looksLikeHighEntropyPathSegment(segment string) bool {
+	var candidate strings.Builder
+	checkCandidate := func() bool {
+		token := candidate.String()
+		candidate.Reset()
+		if len(token) < 15 {
+			return false
+		}
+		if hasShortRepeatingPattern(token) {
+			return true
+		}
+
+		counts := make(map[rune]int)
+		for _, r := range token {
+			counts[r]++
+		}
+		entropy := 0.0
+		length := float64(len(token))
+		for _, count := range counts {
+			p := float64(count) / length
+			entropy -= p * math.Log2(p)
+		}
+		return entropy >= 3.5
+	}
+
+	for _, r := range segment {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			candidate.WriteRune(r)
+		case r == '-' || r == '_' || r == '.':
+			// These separators commonly split a single token in path components.
+		default:
+			if checkCandidate() {
+				return true
+			}
+		}
+	}
+	return checkCandidate()
+}
+
+func hasShortRepeatingPattern(value string) bool {
+	runes := []rune(value)
+	if len(runes) < 15 {
+		return false
+	}
+	for period := 1; period <= 4; period++ {
+		repeats := true
+		for i := period; i < len(runes); i++ {
+			if runes[i] != runes[i%period] {
+				repeats = false
+				break
+			}
+		}
+		if repeats {
+			return true
+		}
+	}
+	return false
 }
 
 func validateDeploymentConfigField(key string, value any) error {
@@ -544,7 +634,7 @@ func validConnectionConfigField(field string, value any) bool {
 		return ok && validUsername(text)
 	case "path":
 		text, ok := value.(string)
-		return ok && validConfigPath(text)
+		return ok && validConfigPath(text) && validDeployPath(text)
 	case "region":
 		text, ok := value.(string)
 		return ok && validRegion(text)
@@ -762,6 +852,49 @@ func splitKeyWords(key string) []string {
 	return words
 }
 
+func looksLikeAWSAccessKeyID(value string) bool {
+	if len(value) != 20 {
+		return false
+	}
+	var prefix [4]byte
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			return false
+		}
+		if i < len(prefix) {
+			prefix[i] = c
+		}
+	}
+	return string(prefix[:]) == "AKIA" || string(prefix[:]) == "ASIA"
+}
+
+func looksLikeHighEntropyToken(value string) bool {
+	if len(value) < 32 {
+		return false
+	}
+	counts := make(map[rune]int)
+	for _, char := range value {
+		// Restrict this fallback heuristic to token-like strings; punctuation
+		// used by hostnames and paths should not make them look like credentials.
+		if !((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || strings.ContainsRune("_-+=", char)) {
+			return false
+		}
+		counts[char]++
+	}
+	length := float64(len(value))
+	entropy := 0.0
+	for _, count := range counts {
+		probability := float64(count) / length
+		entropy -= probability * math.Log2(probability)
+	}
+	return entropy >= 4.0
+}
+
 func looksLikeEmbeddedSecret(value string) bool {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -776,7 +909,7 @@ func looksLikeEmbeddedSecret(value string) bool {
 			return true
 		}
 	}
-	if strings.HasPrefix(strings.ToUpper(trimmed), "AKIA") && len(trimmed) >= 16 {
+	if looksLikeAWSAccessKeyID(trimmed) || looksLikeHighEntropyToken(trimmed) {
 		return true
 	}
 	if strings.HasPrefix(lower, "bearer ") || strings.Contains(lower, "password=") || strings.Contains(lower, "token=") {
