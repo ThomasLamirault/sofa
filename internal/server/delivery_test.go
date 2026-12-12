@@ -81,7 +81,9 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if code != http.StatusCreated {
 		t.Fatalf("create deploy target: %d %s", code, raw)
 	}
-	var dt struct{ ID string `json:"id"` }
+	var dt struct {
+		ID string `json:"id"`
+	}
 	_ = json.Unmarshal(raw, &dt)
 
 	code, raw = doJSON(http.MethodPost, "/api/agent-profiles", map[string]any{
@@ -92,7 +94,9 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if code != http.StatusCreated {
 		t.Fatalf("create profile: %d %s", code, raw)
 	}
-	var prof struct{ ID string `json:"id"` }
+	var prof struct {
+		ID string `json:"id"`
+	}
 	_ = json.Unmarshal(raw, &prof)
 
 	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
@@ -114,7 +118,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		}
 	}
 
-	// 2. Create Ticket with DeployTarget assigned
+	// 2. Legacy ticket deploy_target_id input is ignored.
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
 		"title":            "OAuth PKCE",
 		"description":      "Add PKCE flow",
@@ -129,8 +133,8 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &ticket)
-	if ticket.DeployTargetID == nil || *ticket.DeployTargetID != dt.ID {
-		t.Fatalf("expected deploy_target_id=%s, got %s", dt.ID, raw)
+	if ticket.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored, got %s", raw)
 	}
 
 	runStageAndWait := func(stage string) {

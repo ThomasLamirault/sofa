@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/storage"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -65,6 +67,35 @@ func openIsolatedTestStore(t *testing.T) *storage.Store {
 func openTestServer(t *testing.T) *server.Server {
 	t.Helper()
 	return server.New(server.Config{Store: openIsolatedTestStore(t)})
+}
+
+func TestIsolatedTestStoresDoNotResetEachOther(t *testing.T) {
+	storeA := openIsolatedTestStore(t)
+	storeB := openIsolatedTestStore(t)
+
+	input := board.CreateTicketInput{
+		Title:    "ticket in an isolated test schema",
+		Priority: board.PriorityMedium,
+		Tags:     []string{},
+	}
+	ticketA, err := storeA.CreateTicket(context.Background(), input)
+	if err != nil {
+		t.Fatalf("create ticket in first test schema: %v", err)
+	}
+	ticketB, err := storeB.CreateTicket(context.Background(), input)
+	if err != nil {
+		t.Fatalf("create ticket in second test schema: %v", err)
+	}
+
+	if err := storeA.ResetForTest(context.Background()); err != nil {
+		t.Fatalf("reset first test schema: %v", err)
+	}
+	if _, err := storeA.GetTicket(context.Background(), ticketA.ID); !errors.Is(err, board.ErrNotFound) {
+		t.Fatalf("expected reset to remove ticket from first test schema, got %v", err)
+	}
+	if _, err := storeB.GetTicket(context.Background(), ticketB.ID); err != nil {
+		t.Fatalf("reset in first test schema removed ticket from second schema: %v", err)
+	}
 }
 
 func TestHealthEndpointReturnsOK(t *testing.T) {

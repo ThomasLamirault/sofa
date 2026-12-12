@@ -13,10 +13,13 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
-	"go.temporal.io/sdk/activity"
-	"go.temporal.io/sdk/converter"
-	"go.temporal.io/sdk/testsuite"
 )
+
+type noOpStageOrchestrator struct{}
+
+func (noOpStageOrchestrator) OnStageMoved(context.Context, board.Ticket, int) error { return nil }
+func (noOpStageOrchestrator) OnRerun(context.Context, board.Ticket, int) error      { return nil }
+func (noOpStageOrchestrator) OnArchive(context.Context, string) error               { return nil }
 
 func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T) {
 	ctx := context.Background()
@@ -25,11 +28,11 @@ func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T
 	binDir := t.TempDir()
 	fakePi := filepath.Join(binDir, "fake-pi")
 	holdStartedFile := filepath.Join(binDir, "hold-started")
-	// First ticket holds the slot for ~3s before signalling ready; second ticket waits in queue.
+	// First ticket holds the slot for ~4.2s before signalling ready; second ticket waits in queue.
 	script := `#!/bin/sh
 if [ "$SOFA_TICKET_ID" = "$HOLD_TICKET_ID" ]; then
   : > "$HOLD_STARTED_FILE"
-  sleep 3
+  sleep 4
 fi
 curl -s -X POST "$SOFA_BRIDGE_URL" \
   -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN" \
@@ -41,9 +44,10 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 
 	srv := server.New(server.Config{
-		Store:   store,
-		Runner:  runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
-		DataDir: t.TempDir(),
+		Store:        store,
+		Runner:       runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
+		DataDir:      t.TempDir(),
+		Orchestrator: noOpStageOrchestrator{},
 	})
 
 	// Create two tickets in Design (MaxConcurrency=1 by default)
@@ -72,66 +76,71 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	defer ts.Close()
 	srv.SetBridgeBaseURL(ts.URL)
 
-	// Run tk1 in background to occupy the single Design concurrency slot for ~3s
+	// Run tk1 in background to occupy the single Design concurrency slot for ~4s.
 	done1 := make(chan error, 1)
+	firstJoined := false
+	t.Cleanup(func() {
+		if firstJoined {
+			return
+		}
+		select {
+		case err := <-done1:
+			if err != nil {
+				t.Errorf("first ticket failed during cleanup: %v", err)
+			}
+		case <-time.After(10 * time.Second):
+			t.Error("first ticket did not finish during cleanup")
+		}
+	})
 	go func() {
-		var s1 testsuite.WorkflowTestSuite
-		env1 := s1.NewTestActivityEnvironment()
-		env1.RegisterActivity(srv.ExecuteStageRun)
-		_, execErr := env1.ExecuteActivity(srv.ExecuteStageRun, orchestrator.RunStageInput{
+		_, execErr := srv.ExecuteStageRunWithHeartbeat(context.Background(), orchestrator.RunStageInput{
 			TicketID:       tk1.ID,
 			Stage:          board.StageDesign,
 			SessionID:      "sess-1",
 			TimeoutSeconds: 60,
-		})
+		}, func(context.Context, any) {})
 		done1 <- execErr
 	}()
 
-	// Wait until the first agent process has started. At this point tk1 has
-	// necessarily acquired the Design slot, so tk2 will exercise the queue path.
+	// Wait until the first runner has actually launched, proving it owns the slot.
 	startDeadline := time.Now().Add(5 * time.Second)
 	for {
 		if _, err := os.Stat(holdStartedFile); err == nil {
 			break
 		}
 		if time.Now().After(startDeadline) {
-			t.Fatal("timed out waiting for first fake-pi process to acquire the slot")
+			t.Fatal("first ticket did not start its runner in time")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	// Run tk2 inside a Temporal TestActivityEnvironment and verify it heartbeats WHILE queued!
-	var s2 testsuite.WorkflowTestSuite
-	env2 := s2.NewTestActivityEnvironment()
+	// Use a direct heartbeat callback to assert the periodic queued heartbeat. The
+	// Temporal test environment batches heartbeats and can flush after activity
+	// teardown, obscuring this activity-level behavior with a test-harness race.
 	var queuedHeartbeats atomic.Int32
-	env2.SetOnActivityHeartbeatListener(func(_ *activity.Info, details converter.EncodedValues) {
-		var phase string
-		if details != nil && details.Get(&phase) == nil && phase == "queued" {
-			queuedHeartbeats.Add(1)
-		}
-	})
-	env2.RegisterActivity(srv.ExecuteStageRun)
-
-	val, err := env2.ExecuteActivity(srv.ExecuteStageRun, orchestrator.RunStageInput{
+	res, err := srv.ExecuteStageRunWithHeartbeat(context.Background(), orchestrator.RunStageInput{
 		TicketID:       tk2.ID,
 		Stage:          board.StageDesign,
 		SessionID:      "sess-2",
 		TimeoutSeconds: 60,
+	}, func(_ context.Context, details any) {
+		if details == "queued" {
+			queuedHeartbeats.Add(1)
+		}
 	})
 	if err != nil {
-		t.Fatalf("queued ticket ExecuteStageRun failed: %v", err)
-	}
-	var res orchestrator.RunStageResult
-	if err := val.Get(&res); err != nil {
-		t.Fatalf("decode result: %v", err)
+		_, lookupErr := store.GetTicket(ctx, tk2.ID)
+		t.Fatalf("queued ticket ExecuteStageRun failed for ticket %s (lookup: %v): %v", tk2.ID, lookupErr, err)
 	}
 	if res.Status != board.StatusReady {
 		t.Fatalf("expected queued ticket to finish ready, got %+v", res)
 	}
-	if err := <-done1; err != nil {
-		t.Fatalf("first ticket failed: %v", err)
+	firstErr := <-done1
+	firstJoined = true
+	if firstErr != nil {
+		t.Fatalf("first ticket failed: %v", firstErr)
 	}
-	if queuedHeartbeats.Load() < 1 {
-		t.Fatalf("expected at least 1 Temporal heartbeat while queued in scheduler.Acquire, got %d", queuedHeartbeats.Load())
+	if queuedHeartbeats.Load() < 2 {
+		t.Fatalf("expected an initial and periodic heartbeat while queued in scheduler.Acquire, got %d", queuedHeartbeats.Load())
 	}
 }
