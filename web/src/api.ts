@@ -7,8 +7,6 @@ import type {
   BoardFilter,
   Column,
   CreateTicketInput,
-  DeployTarget,
-  DeployTargetInput,
   GateDecision,
   Project,
   ProjectInput,
@@ -220,23 +218,6 @@ export const httpSofaAPI: SofaAPI = {
 
   async deleteAgentProfile(id: string): Promise<void> {
     await requestJSON(`/api/agent-profiles/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-  },
-
-  listDeployTargets(): Promise<DeployTarget[]> {
-    return requestJSON<DeployTarget[]>("/api/deploy-targets");
-  },
-
-  createDeployTarget(input: DeployTargetInput): Promise<DeployTarget> {
-    return requestJSON<DeployTarget>("/api/deploy-targets", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  },
-
-  async deleteDeployTarget(id: string): Promise<void> {
-    await requestJSON(`/api/deploy-targets/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },

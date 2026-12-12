@@ -2,9 +2,11 @@ package server_test
 
 import (
 	"context"
+	"fmt"
+	"net/http"
 	"net/http/httptest"
-	"os"
-	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -21,31 +23,87 @@ func (noOpStageOrchestrator) OnStageMoved(context.Context, board.Ticket, int) er
 func (noOpStageOrchestrator) OnRerun(context.Context, board.Ticket, int) error      { return nil }
 func (noOpStageOrchestrator) OnArchive(context.Context, string) error               { return nil }
 
+type queuedHeartbeatTestRunner struct {
+	heldTicketID string
+	firstStarted chan struct{}
+	startedOnce  sync.Once
+	releaseFirst <-chan struct{}
+}
+
+func (r *queuedHeartbeatTestRunner) Start(_ context.Context, spec runner.RunSpec) (runner.Session, error) {
+	held := spec.Env["SOFA_TICKET_ID"] == r.heldTicketID
+	if held {
+		r.startedOnce.Do(func() { close(r.firstStarted) })
+	}
+	var releaseFirst <-chan struct{}
+	if held {
+		releaseFirst = r.releaseFirst
+	}
+	return &queuedHeartbeatTestSession{
+		bridgeURL:    spec.Env["SOFA_BRIDGE_URL"],
+		bridgeToken:  spec.Env["SOFA_BRIDGE_TOKEN"],
+		releaseFirst: releaseFirst,
+		done:         make(chan struct{}),
+	}, nil
+}
+
+type queuedHeartbeatTestSession struct {
+	bridgeURL    string
+	bridgeToken  string
+	releaseFirst <-chan struct{}
+	done         chan struct{}
+	waitOnce     sync.Once
+	waitErr      error
+}
+
+func (s *queuedHeartbeatTestSession) Write(p []byte) (int, error) { return len(p), nil }
+func (s *queuedHeartbeatTestSession) Resize(uint16, uint16) error { return nil }
+func (s *queuedHeartbeatTestSession) Subscribe() (<-chan []byte, func()) {
+	ch := make(chan []byte)
+	close(ch)
+	return ch, func() {}
+}
+func (s *queuedHeartbeatTestSession) History() []byte { return nil }
+func (s *queuedHeartbeatTestSession) Stop() error     { return nil }
+func (s *queuedHeartbeatTestSession) Wait() error {
+	s.waitOnce.Do(func() {
+		if s.releaseFirst != nil {
+			<-s.releaseFirst
+		}
+		req, err := http.NewRequest(http.MethodPost, s.bridgeURL, strings.NewReader(`{"status":"ready","tokens_in":5,"tokens_out":5}`))
+		if err == nil {
+			req.Header.Set("Authorization", "Bearer "+s.bridgeToken)
+			req.Header.Set("Content-Type", "application/json")
+			var resp *http.Response
+			resp, err = http.DefaultClient.Do(req)
+			if err == nil {
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusOK {
+					err = fmt.Errorf("bridge callback returned %s", resp.Status)
+				}
+			}
+		}
+		s.waitErr = err
+		close(s.done)
+	})
+	<-s.done
+	return s.waitErr
+}
+
 func TestExecuteStageRunHeartbeatsWhileQueuedBehindConcurrencyLimit(t *testing.T) {
 	ctx := context.Background()
 	store := openIsolatedTestStore(t)
-
-	binDir := t.TempDir()
-	fakePi := filepath.Join(binDir, "fake-pi")
-	holdStartedFile := filepath.Join(binDir, "hold-started")
-	// First ticket holds the slot for ~4.2s before signalling ready; second ticket waits in queue.
-	script := `#!/bin/sh
-if [ "$SOFA_TICKET_ID" = "$HOLD_TICKET_ID" ]; then
-  : > "$HOLD_STARTED_FILE"
-  sleep 4
-fi
-curl -s -X POST "$SOFA_BRIDGE_URL" \
-  -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"status":"ready","tokens_in":5,"tokens_out":5}' >/dev/null
-`
-	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
-		t.Fatal(err)
+	firstStarted := make(chan struct{})
+	releaseFirst := make(chan struct{})
+	var releaseFirstOnce sync.Once
+	release := func() { releaseFirstOnce.Do(func() { close(releaseFirst) }) }
+	testRunner := &queuedHeartbeatTestRunner{
+		firstStarted: firstStarted,
+		releaseFirst: releaseFirst,
 	}
-
 	srv := server.New(server.Config{
 		Store:        store,
-		Runner:       runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
+		Runner:       testRunner,
 		DataDir:      t.TempDir(),
 		Orchestrator: noOpStageOrchestrator{},
 	})
@@ -67,19 +125,20 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if err != nil {
 		t.Fatal(err)
 	}
+	testRunner.heldTicketID = tk1.ID
 
-	t.Setenv("HOLD_TICKET_ID", tk1.ID)
-	t.Setenv("HOLD_STARTED_FILE", holdStartedFile)
-
-	// Start an HTTP test server for bridge callbacks
+	// Start an HTTP test server for bridge callbacks.
 	ts := httptest.NewServer(srv)
 	defer ts.Close()
 	srv.SetBridgeBaseURL(ts.URL)
 
-	// Run tk1 in background to occupy the single Design concurrency slot for ~4s.
+	// Keep tk1 in the slot until tk2 has emitted an initial and periodic
+	// heartbeat. This tests the queue behavior without timing-dependent sleeps
+	// in a fake subprocess or fire-and-forget curl callbacks.
 	done1 := make(chan error, 1)
 	firstJoined := false
 	t.Cleanup(func() {
+		release()
 		if firstJoined {
 			return
 		}
@@ -102,21 +161,13 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		done1 <- execErr
 	}()
 
-	// Wait until the first runner has actually launched, proving it owns the slot.
-	startDeadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(holdStartedFile); err == nil {
-			break
-		}
-		if time.Now().After(startDeadline) {
-			t.Fatal("first ticket did not start its runner in time")
-		}
-		time.Sleep(10 * time.Millisecond)
+	// The runner starts only after tk1 acquired the single Design slot.
+	select {
+	case <-firstStarted:
+	case <-time.After(5 * time.Second):
+		t.Fatal("first ticket did not start its runner in time")
 	}
 
-	// Use a direct heartbeat callback to assert the periodic queued heartbeat. The
-	// Temporal test environment batches heartbeats and can flush after activity
-	// teardown, obscuring this activity-level behavior with a test-harness race.
 	var queuedHeartbeats atomic.Int32
 	res, err := srv.ExecuteStageRunWithHeartbeat(context.Background(), orchestrator.RunStageInput{
 		TicketID:       tk2.ID,
@@ -124,8 +175,8 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		SessionID:      "sess-2",
 		TimeoutSeconds: 60,
 	}, func(_ context.Context, details any) {
-		if details == "queued" {
-			queuedHeartbeats.Add(1)
+		if details == "queued" && queuedHeartbeats.Add(1) >= 2 {
+			release()
 		}
 	})
 	if err != nil {
