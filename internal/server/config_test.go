@@ -470,10 +470,11 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 
 	// 1. Create a Deploy Target
 	code, raw := doJSON(http.MethodPost, "/api/deploy-targets", map[string]any{
-		"name":         "staging-ssh",
-		"target_type":  "ssh",
-		"config":       map[string]any{"host": "10.0.0.5", "user": "deploy"},
-		"instructions": "Deploy via docker compose up -d",
+		"name":                 "staging-ssh",
+		"target_type":          "ssh",
+		"config":               map[string]any{"host": "10.0.0.5", "user": "deploy"},
+		"instructions":         "Deploy via docker compose up -d",
+		"require_confirmation": false,
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("create deploy target: %d %s", code, raw)
@@ -490,10 +491,13 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		"deployment_config": map[string]any{
 			"target_type":     "ssh",
 			"config":          map[string]any{"host": "10.0.0.5", "user": "deploy"},
-			"instructions":    "Deploy via docker compose up -d",
+			"instructions":    "Inline config is not the selected deploy target",
 			"allowed_secrets": []string{},
 			// Confirmation is covered in deploy_confirmation_test.go.
 			"require_confirmation": false,
+		},
+		"transition_gates": map[string]any{
+			"test": map[string]any{"mode": "human", "deploy_target_id": dt.ID},
 		},
 	})
 	if code != http.StatusCreated {
@@ -523,7 +527,8 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("legacy deploy_target_id should be ignored on profile create, got %s", raw)
 	}
 
-	// 3. Assign profile to Deploy and prove a legacy ticket target cannot override the project.
+	// 3. Assign profile to Deploy and prove a legacy ticket target cannot override
+	// the explicit Test-gate target.
 	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
 	var b struct {
 		Columns []struct {
@@ -582,9 +587,11 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	waitForTestCondition(t, "profile deploy target runtime injection", func() (bool, string) {
 		b, err := os.ReadFile(envDump)
 		if err != nil {
-			return false, fmt.Sprintf("environment dump not written: %v", err)
+			_, runs := doJSON(http.MethodGet, "/api/tickets/"+tk.ID+"/runs", nil)
+			return false, fmt.Sprintf("environment dump not written: %v; runs: %s", err, runs)
 		}
-		ready := bytes.Contains(b, []byte("TARGET=deploy-project")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5"))
+		ready := bytes.Contains(b, []byte("TARGET=staging-ssh")) && bytes.Contains(b, []byte("TYPE=ssh")) &&
+			bytes.Contains(b, []byte("10.0.0.5")) && !bytes.Contains(b, []byte("Inline config is not the selected deploy target"))
 		return ready, string(b)
 	})
 
@@ -751,7 +758,33 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 	_ = json.Unmarshal(raw, &proj)
 
-	// 2. Store the secrets in Vault AFTER project creation (not listed in allowed_secrets).
+	// Create the explicit Test-gate target before storing the Vault values so its
+	// persisted connection settings can exercise late-secret redaction.
+	code, raw = doJSON(http.MethodPost, "/api/deploy-targets", map[string]any{
+		"name":                 "late-secret-target",
+		"target_type":          "ssh",
+		"config":               map[string]any{"host": lateAmp, "endpoint": lateAngle, "path": lateQuote, "user": lateSlash},
+		"instructions":         "Deploy to " + lateAmp + " " + lateAngle + " " + lateQuote + " " + lateSlash,
+		"allowed_secrets":      []string{},
+		"require_confirmation": false,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create late-secret deploy target: %d %s", code, raw)
+	}
+	var target struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &target)
+	code, raw = doJSON(http.MethodPatch, "/api/projects/"+proj.ID, map[string]any{
+		"transition_gates": map[string]any{
+			"test": map[string]any{"mode": "human", "deploy_target_id": target.ID},
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("configure redaction Test-gate target: %d %s", code, raw)
+	}
+
+	// 2. Store the secrets in Vault AFTER project and target creation (not listed in allowed_secrets).
 	secretNames := map[string]string{
 		"late-amp-secret":   lateAmp,
 		"late-angle-secret": lateAngle,

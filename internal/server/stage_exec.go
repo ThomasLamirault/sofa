@@ -21,6 +21,21 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/vault"
 )
 
+func (s *Server) deployTargetForProject(ctx context.Context, project *board.Project) (*board.DeployTarget, error) {
+	if project == nil {
+		return nil, nil
+	}
+	gate, ok := project.TransitionGates[board.StageTest]
+	if !ok || gate.DeployTargetID == nil || strings.TrimSpace(*gate.DeployTargetID) == "" {
+		return nil, nil
+	}
+	target, err := s.store.GetDeployTarget(ctx, *gate.DeployTargetID)
+	if err != nil {
+		return nil, err
+	}
+	return &target, nil
+}
+
 func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 	if s.store == nil || s.runner == nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "runner not configured"})
@@ -50,12 +65,13 @@ func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if t, err := s.store.GetTicket(r.Context(), ticketID); err == nil && t.Stage == board.StageDeploy && t.ProjectID != nil {
-		if pr, perr := s.store.GetProject(r.Context(), *t.ProjectID); perr == nil && pr.DeploymentConfig != nil &&
-			pr.DeploymentConfig.RequireConfirmation != nil && *pr.DeploymentConfig.RequireConfirmation {
-			// Confirmation waits for a separate HTTP approval; don't hold the response.
-			go func() { _, _, _ = s.startTicketRun(context.Background(), ticketID, "") }()
-			writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
-			return
+		if pr, perr := s.store.GetProject(r.Context(), *t.ProjectID); perr == nil {
+			if target, targetErr := s.deployTargetForProject(r.Context(), &pr); targetErr == nil && target != nil && target.RequireConfirmation {
+				// Confirmation waits for a separate HTTP approval; don't hold the response.
+				go func() { _, _, _ = s.startTicketRun(context.Background(), ticketID, "") }()
+				writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
+				return
+			}
 		}
 	}
 	run, _, err := s.startTicketRun(r.Context(), ticketID, "")
@@ -305,10 +321,18 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	if err != nil {
 		return board.StageRun{}, nil, fmt.Errorf("create stage run: %w", err)
 	}
-	if t.Stage == board.StageDeploy && (project == nil || project.DeploymentConfig == nil) {
-		const message = "deployment is not configured for this project"
-		failedRun, _ := s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, message, true)
-		return failedRun, nil, errors.New(message)
+	var deployTarget *board.DeployTarget
+	if t.Stage == board.StageDeploy {
+		deployTarget, err = s.deployTargetForProject(ctx, project)
+		if err != nil {
+			_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, err.Error(), true)
+			return board.StageRun{}, nil, fmt.Errorf("load project deploy target: %w", err)
+		}
+		if deployTarget == nil {
+			const message = "deployment is not configured for this project"
+			failedRun, _ := s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, message, true)
+			return failedRun, nil, errors.New(message)
+		}
 	}
 
 	env := map[string]string{
@@ -426,37 +450,26 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 	deployCleanup := func() {}
 	var deployPrompt string
-	if t.Stage == board.StageDeploy && project != nil && project.DeploymentConfig != nil {
-		config := project.DeploymentConfig
-		requireConfirmation := config.RequireConfirmation != nil && *config.RequireConfirmation
-		target := board.DeployTarget{
-			Name:                project.Name,
-			TargetType:          config.TargetType,
-			Config:              config.Config,
-			Instructions:        config.Instructions,
-			RequireConfirmation: requireConfirmation,
-			AllowedSecrets:      config.AllowedSecrets,
-			DefaultRepository:   project.Repository,
-		}
+	if t.Stage == board.StageDeploy && deployTarget != nil {
 		var fetcher deploy.SecretFetcher
 		allRedactionSecrets := append([]string(nil), secretValues...)
 		if s.vault != nil {
 			fetcher = s.vault.GetSecret
 			vaultSecrets, listErr := s.allVaultSecretValues(ctx)
 			if listErr != nil {
-				if !errors.Is(listErr, vault.ErrLocked) || len(config.AllowedSecrets) > 0 {
+				if !errors.Is(listErr, vault.ErrLocked) || len(deployTarget.AllowedSecrets) > 0 {
 					return failDeployRuntime(errors.New("unable to enumerate Vault secrets for deploy redaction"))
 				}
 			} else {
 				allRedactionSecrets = append(allRedactionSecrets, vaultSecrets...)
 			}
 		}
-		rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher, allRedactionSecrets...)
+		rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, *deployTarget, fetcher, allRedactionSecrets...)
 		if rtErr != nil {
 			return failDeployRuntime(rtErr)
 		}
 		deployCleanup = cleanup
-		if target.RequireConfirmation {
+		if deployTarget.RequireConfirmation {
 			// Block the agent (and deployment credentials) until a human approves.
 			if err := s.awaitDeployConfirmation(ctx, t.ID, run.ID); err != nil {
 				deployCleanup()

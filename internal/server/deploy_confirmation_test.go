@@ -60,13 +60,27 @@ curl -s -X POST "$SOFA_BRIDGE_URL" -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN"
 		return resp.StatusCode, raw.Bytes()
 	}
 
-	code, raw := doJSON(http.MethodPost, "/api/projects", map[string]any{
+	code, raw := doJSON(http.MethodPost, "/api/deploy-targets", map[string]any{
+		"name":                 "confirmation-target",
+		"target_type":          "ssh",
+		"config":               map[string]any{"host": "example.test", "user": "deploy"},
+		"instructions":         "deploy",
+		"require_confirmation": requireConfirmation,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create deploy target: %d %s", code, raw)
+	}
+	var target struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(raw, &target); err != nil {
+		t.Fatal(err)
+	}
+
+	code, raw = doJSON(http.MethodPost, "/api/projects", map[string]any{
 		"name": "confirmation-project",
-		"deployment_config": map[string]any{
-			"target_type":          "ssh",
-			"config":               map[string]any{"host": "example.test", "user": "deploy"},
-			"instructions":         "deploy",
-			"require_confirmation": requireConfirmation,
+		"transition_gates": map[string]any{
+			"test": map[string]any{"mode": "human", "deploy_target_id": target.ID},
 		},
 	})
 	if code != http.StatusCreated {

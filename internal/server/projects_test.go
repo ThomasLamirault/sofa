@@ -448,12 +448,14 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("invalid PATCH mutated stored deployment_config: %s", raw)
 	}
 
-	// 4. PATCH updating deployment_config preserves name and drives the NEXT Deploy stage run!
+	// 4. Inline project deployment_config is persisted, but it is not an implicit
+	// deploy target. Deploy without an explicit Test-gate target must fail before
+	// invoking the agent, even when deployment_config is populated.
 	code, raw = doJSON(http.MethodPatch, "/api/projects/"+created.ID, map[string]any{
 		"deployment_config": map[string]any{
 			"target_type":          "ssh",
 			"config":               map[string]any{"host": "10.0.0.20", "user": "deploy"},
-			"instructions":         "deploy v2",
+			"instructions":         "inline config must not deploy",
 			"require_confirmation": false,
 			"allowed_secrets":      []string{},
 		},
@@ -462,7 +464,6 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("PATCH deployment_config failed: %d %s", code, raw)
 	}
 
-	// Wire Deploy column to a profile and run a ticket to prove criterion 4 (updated config used at Deploy runtime).
 	code, raw = doJSON(http.MethodPost, "/api/agent-profiles", map[string]any{
 		"name":     "Deploy-Updater-Bot",
 		"provider": "github-copilot",
@@ -492,7 +493,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 	_, _ = doJSON(http.MethodPatch, "/api/columns/"+deployColID, map[string]any{"agent_profile_id": prof.ID})
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
-		"title":      "Deploy with updated project config",
+		"title":      "Deploy without an explicit target",
 		"project_id": created.ID,
 	})
 	if code != http.StatusCreated {
@@ -504,17 +505,49 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	_ = json.Unmarshal(raw, &tk)
 	_, _ = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/move", map[string]any{"stage": "deploy"})
 	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/rerun", nil)
-	if code != http.StatusAccepted {
-		t.Fatalf("rerun deploy: %d %s", code, raw)
+	if code != http.StatusInternalServerError || !strings.Contains(string(raw), "deployment is not configured for this project") {
+		t.Fatalf("expected inline config not to configure Deploy, got %d %s", code, raw)
+	}
+	if _, err := os.Stat(argsDump); !os.IsNotExist(err) {
+		t.Fatalf("runner executed without an explicit gate target (stat error %v)", err)
 	}
 
-	waitForTestCondition(t, "updated project deployment_config injected into Deploy run", func() (bool, string) {
+	// An explicit Test-gate target remains supported and takes precedence over
+	// the project's inline deployment_config.
+	code, raw = doJSON(http.MethodPost, "/api/deploy-targets", map[string]any{
+		"name":                 "explicit-gate-target",
+		"target_type":          "ssh",
+		"config":               map[string]any{"host": "10.0.0.30", "user": "gate-deploy"},
+		"instructions":         "explicit gate target instructions",
+		"require_confirmation": false,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create explicit gate target: %d %s", code, raw)
+	}
+	var target struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &target)
+	code, raw = doJSON(http.MethodPatch, "/api/projects/"+created.ID, map[string]any{
+		"transition_gates": map[string]any{
+			"test": map[string]any{"mode": "human", "deploy_target_id": target.ID},
+		},
+	})
+	if code != http.StatusOK {
+		t.Fatalf("configure Test-gate deploy target: %d %s", code, raw)
+	}
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/rerun", nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("rerun deploy with explicit gate target: %d %s", code, raw)
+	}
+	waitForTestCondition(t, "explicit Test-gate target injected into Deploy run", func() (bool, string) {
 		b, err := os.ReadFile(argsDump)
 		if err != nil {
 			return false, err.Error()
 		}
 		s := string(b)
-		return strings.Contains(s, "10.0.0.20") && strings.Contains(s, "deploy v2") && !strings.Contains(s, "10.0.0.10"), s
+		return strings.Contains(s, "10.0.0.30") && strings.Contains(s, "explicit gate target instructions") &&
+			!strings.Contains(s, "10.0.0.20") && !strings.Contains(s, "inline config must not deploy"), s
 	})
 
 	// 5. PATCH {"clear_deployment": true} clears deployment_config to null (both PATCH response and GET).
