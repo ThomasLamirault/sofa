@@ -2,6 +2,7 @@ package board
 
 import (
 	"errors"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -459,11 +460,90 @@ func ValidateDeploymentConfig(config map[string]any) error {
 		if isSecretConfigKey(k) {
 			return ErrInvalidInput
 		}
+		if strings.EqualFold(strings.TrimSpace(k), "path") {
+			if path, ok := v.(string); ok && !validDeployPath(path) {
+				return ErrInvalidInput
+			}
+		}
 		if err := validateConfigValue(v); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func validDeployPath(path string) bool {
+	for _, segment := range strings.Split(path, "/") {
+		if looksLikeHighEntropyToken(segment) {
+			return false
+		}
+	}
+	return true
+}
+
+// looksLikeHighEntropyToken rejects long, high-entropy path components without
+// requiring mixed case. Hyphens, underscores, and dots are ignored while scanning
+// so token fragments separated by common path-name punctuation are checked together.
+// This intentionally favors catching credential-like values over accepting long,
+// unusual directory names; such paths may need a narrower naming convention.
+func looksLikeHighEntropyToken(segment string) bool {
+	var candidate strings.Builder
+	checkCandidate := func() bool {
+		token := candidate.String()
+		candidate.Reset()
+		if len(token) < 15 {
+			return false
+		}
+		if hasShortRepeatingPattern(token) {
+			return true
+		}
+
+		counts := make(map[rune]int)
+		for _, r := range token {
+			counts[r]++
+		}
+		entropy := 0.0
+		length := float64(len(token))
+		for _, count := range counts {
+			p := float64(count) / length
+			entropy -= p * math.Log2(p)
+		}
+		return entropy >= 3.5
+	}
+
+	for _, r := range segment {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+			candidate.WriteRune(r)
+		case r == '-' || r == '_' || r == '.':
+			// These separators commonly split a single token in path components.
+		default:
+			if checkCandidate() {
+				return true
+			}
+		}
+	}
+	return checkCandidate()
+}
+
+func hasShortRepeatingPattern(value string) bool {
+	runes := []rune(value)
+	if len(runes) < 15 {
+		return false
+	}
+	for period := 1; period <= 4; period++ {
+		repeats := true
+		for i := period; i < len(runes); i++ {
+			if runes[i] != runes[i%period] {
+				repeats = false
+				break
+			}
+		}
+		if repeats {
+			return true
+		}
+	}
+	return false
 }
 
 func validateConfigValue(v any) error {
