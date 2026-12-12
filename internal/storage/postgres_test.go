@@ -166,6 +166,168 @@ func TestResetForTestAllowsTestDatabase(t *testing.T) {
 	}
 }
 
+func TestMigration0011CopiesProjectDefaultToTestGateWithoutOverwritingExplicitTarget(t *testing.T) {
+	ctx := context.Background()
+	poolCfg, _ := openIsolatedStorageTestSchema(t, nil)
+
+	pool, err := pgxpool.NewWithConfig(ctx, poolCfg)
+	if err != nil {
+		t.Fatalf("connect isolated schema: %v", err)
+	}
+	defer pool.Close()
+
+	entries, err := fs.ReadDir(migrations.FS, ".")
+	if err != nil {
+		t.Fatalf("read embedded migrations: %v", err)
+	}
+	var migrationSQL string
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".sql") {
+			continue
+		}
+		raw, err := migrations.FS.ReadFile(entry.Name())
+		if err != nil {
+			t.Fatalf("read migration %s: %v", entry.Name(), err)
+		}
+		if entry.Name() == "0011_test_gate_deploy_target.sql" {
+			migrationSQL = string(raw)
+			break
+		}
+		if _, err := pool.Exec(ctx, string(raw)); err != nil {
+			t.Fatalf("apply %s: %v", entry.Name(), err)
+		}
+	}
+	if migrationSQL == "" {
+		t.Fatal("0011 test-gate deploy-target migration not found")
+	}
+
+	var legacyTargetID, explicitTargetID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO deploy_targets (name, target_type, config) VALUES ('legacy', 'ssh', '{}'::jsonb) RETURNING id`,
+	).Scan(&legacyTargetID); err != nil {
+		t.Fatalf("seed legacy deploy target: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO deploy_targets (name, target_type, config) VALUES ('explicit', 'ssh', '{}'::jsonb) RETURNING id`,
+	).Scan(&explicitTargetID); err != nil {
+		t.Fatalf("seed explicit deploy target: %v", err)
+	}
+
+	var copyProjectID, explicitProjectID, noDefaultProjectID string
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO projects (name, default_deploy_target_id, transition_gates) VALUES ('CopyDefault', $1, '{"test":{"mode":"human"},"draft":{"mode":"human"}}'::jsonb) RETURNING id`,
+		legacyTargetID,
+	).Scan(&copyProjectID); err != nil {
+		t.Fatalf("seed project requiring default copy: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO projects (name, default_deploy_target_id, transition_gates) VALUES ('KeepExplicit', $1, jsonb_build_object('test', jsonb_build_object('mode', 'human', 'deploy_target_id', $2::text), 'draft', jsonb_build_object('mode', 'human'))) RETURNING id`,
+		legacyTargetID, explicitTargetID,
+	).Scan(&explicitProjectID); err != nil {
+		t.Fatalf("seed project with explicit test target: %v", err)
+	}
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO projects (name, transition_gates) VALUES ('NoDefault', '{"test":{"mode":"human"},"draft":{"mode":"human"}}'::jsonb) RETURNING id`,
+	).Scan(&noDefaultProjectID); err != nil {
+		t.Fatalf("seed project without default: %v", err)
+	}
+
+	if _, err := pool.Exec(ctx, migrationSQL); err != nil {
+		t.Fatalf("apply 0011 compatibility migration: %v", err)
+	}
+
+	readGates := func(projectID string) map[string]json.RawMessage {
+		t.Helper()
+		var raw []byte
+		if err := pool.QueryRow(ctx, `SELECT transition_gates FROM projects WHERE id = $1`, projectID).Scan(&raw); err != nil {
+			t.Fatalf("read project transition gates: %v", err)
+		}
+		var gates map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &gates); err != nil {
+			t.Fatalf("decode project transition gates %s: %v", raw, err)
+		}
+		return gates
+	}
+	readGate := func(gates map[string]json.RawMessage, stage string) map[string]json.RawMessage {
+		t.Helper()
+		var gate map[string]json.RawMessage
+		if raw, exists := gates[stage]; exists {
+			if err := json.Unmarshal(raw, &gate); err != nil {
+				t.Fatalf("decode %s gate %s: %v", stage, raw, err)
+			}
+		}
+		return gate
+	}
+	assertTarget := func(gate map[string]json.RawMessage, want string) {
+		t.Helper()
+		var got string
+		if err := json.Unmarshal(gate["deploy_target_id"], &got); err != nil {
+			t.Fatalf("decode gate deploy_target_id %s: %v", gate["deploy_target_id"], err)
+		}
+		if got != want {
+			t.Fatalf("test gate target = %q, want %q", got, want)
+		}
+	}
+
+	copiedGates := readGates(copyProjectID)
+	assertTarget(readGate(copiedGates, "test"), legacyTargetID)
+
+	explicitGates := readGates(explicitProjectID)
+	assertTarget(readGate(explicitGates, "test"), explicitTargetID)
+	copiedDraft := readGate(copiedGates, "draft")
+	explicitDraft := readGate(explicitGates, "draft")
+	if copiedDraft["mode"] == nil || string(copiedDraft["mode"]) != `"human"` {
+		t.Fatalf("migration changed non-test gate on copied project: %s", copiedGates["draft"])
+	}
+	if copiedTest := readGate(copiedGates, "test"); copiedTest["mode"] == nil || string(copiedTest["mode"]) != `"human"` {
+		t.Fatalf("migration changed existing test gate settings: %s", copiedGates["test"])
+	}
+	if explicitDraft["mode"] == nil || string(explicitDraft["mode"]) != `"human"` {
+		t.Fatalf("migration changed non-test gate on explicit project: %s", explicitGates["draft"])
+	}
+
+	noDefaultGates := readGates(noDefaultProjectID)
+	if _, exists := readGate(noDefaultGates, "test")["deploy_target_id"]; exists {
+		t.Fatalf("migration added test gate target without a legacy default: %s", noDefaultGates["test"])
+	}
+	if len(noDefaultGates) != 2 || noDefaultGates["draft"] == nil {
+		t.Fatalf("migration changed transition gates without a legacy default: %v", noDefaultGates)
+	}
+	noDefaultTest := readGate(noDefaultGates, "test")
+	if string(noDefaultTest["mode"]) != `"human"` || string(readGate(noDefaultGates, "draft")["mode"]) != `"human"` {
+		t.Fatalf("migration changed gate contents without a legacy default: %v", noDefaultGates)
+	}
+}
+
+func TestProjectStorageRejectsMissingTestGateDeployTargets(t *testing.T) {
+	ctx := context.Background()
+	poolCfg, _ := openIsolatedStorageTestSchema(t, nil)
+	store, err := OpenWithPoolConfig(ctx, poolCfg)
+	if err != nil {
+		t.Fatalf("open isolated test store: %v", err)
+	}
+	defer store.Close()
+
+	missingTargetID := "00000000-0000-0000-0000-000000000099"
+	missingGate := map[board.Stage]board.TransitionGate{
+		board.StageTest: {Mode: board.GateModeHuman, DeployTargetID: &missingTargetID},
+	}
+	if _, err := store.CreateProject(ctx, board.ProjectInput{
+		Name:            "InvalidCreate",
+		TransitionGates: missingGate,
+	}); !errors.Is(err, board.ErrInvalidInput) {
+		t.Fatalf("CreateProject error = %v, want ErrInvalidInput for missing test-gate target", err)
+	}
+
+	project, err := store.CreateProject(ctx, board.ProjectInput{Name: "ValidProject"})
+	if err != nil {
+		t.Fatalf("create project for update validation: %v", err)
+	}
+	if _, err := store.UpdateProject(ctx, project.ID, board.UpdateProjectInput{TransitionGates: &missingGate}); !errors.Is(err, board.ErrInvalidInput) {
+		t.Fatalf("UpdateProject error = %v, want ErrInvalidInput for missing test-gate target", err)
+	}
+}
+
 func TestMigration0009CopiesProjectDefaultTargetAndReportsConflicts(t *testing.T) {
 	ctx := context.Background()
 	var notices []string

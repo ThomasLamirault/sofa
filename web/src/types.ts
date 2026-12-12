@@ -21,6 +21,7 @@ export interface TransitionGate {
   fallback_stage: Stage;
   confidence_threshold: number;
   criteria: string;
+  deploy_target_id?: string | null;
 }
 
 export interface GateDecision {
@@ -172,18 +173,7 @@ export type UpdateAgentProfileInput = Partial<AgentProfileInput>;
 
 export type DeployTargetType = "ssh" | "lightsail" | "docker-host" | "custom";
 
-export interface DeployTarget {
-  id: string;
-  name: string;
-  target_type: DeployTargetType;
-  config: Record<string, unknown>;
-  instructions: string;
-  require_confirmation: boolean;
-  allowed_secrets: string[];
-  default_repository: string;
-}
-
-export type DeployTargetInput = Omit<DeployTarget, "id">;
+export type DeployTargetInput = Omit<DeployTarget, "id" | "created_at" | "updated_at">;
 export type UpdateDeployTargetInput = Partial<DeployTargetInput>;
 
 export interface UpdateColumnInput {
@@ -306,6 +296,19 @@ export interface BulkApproveResult {
 
 export interface AppSettings {
   repositories_root: string;
+}
+
+export interface DeployTarget {
+  id: string;
+  name: string;
+  target_type: "ssh" | "lightsail" | "docker-host" | "custom";
+  config: Record<string, unknown>;
+  instructions: string;
+  require_confirmation: boolean;
+  allowed_secrets: string[];
+  default_repository: string;
+  created_at: string;
+  updated_at: string;
 }
 
 export interface ProjectDeploymentConfig {

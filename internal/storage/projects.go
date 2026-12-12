@@ -10,6 +10,7 @@ import (
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func scanProject(row pgx.Row) (board.Project, error) {
@@ -42,6 +43,9 @@ func scanProject(row pgx.Row) (board.Project, error) {
 
 func (s *Store) CreateProject(ctx context.Context, in board.ProjectInput) (board.Project, error) {
 	if err := in.NormalizeAndValidate(); err != nil {
+		return board.Project{}, err
+	}
+	if err := s.validateTransitionGateDeployTargets(ctx, in.TransitionGates); err != nil {
 		return board.Project{}, err
 	}
 	gatesRaw, _ := json.Marshal(in.TransitionGates)
@@ -116,6 +120,9 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 	if err := merged.NormalizeAndValidate(); err != nil {
 		return board.Project{}, err
 	}
+	if err := s.validateTransitionGateDeployTargets(ctx, merged.TransitionGates); err != nil {
+		return board.Project{}, err
+	}
 	gatesRaw, _ := json.Marshal(merged.TransitionGates)
 	row := s.pool.QueryRow(ctx,
 		`UPDATE projects
@@ -125,6 +132,24 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 		id, merged.Name, merged.Description, merged.Repository, merged.DeploymentConfig, gatesRaw,
 	)
 	return scanProject(row)
+}
+
+func (s *Store) validateTransitionGateDeployTargets(ctx context.Context, gates map[board.Stage]board.TransitionGate) error {
+	gate := gates[board.StageTest]
+	if gate.DeployTargetID == nil {
+		return nil
+	}
+	if _, err := s.GetDeployTarget(ctx, *gate.DeployTargetID); err != nil {
+		if errors.Is(err, board.ErrNotFound) {
+			return board.ErrInvalidInput
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "22P02" {
+			return board.ErrInvalidInput
+		}
+		return err
+	}
+	return nil
 }
 
 func (s *Store) DeleteProject(ctx context.Context, id string) error {

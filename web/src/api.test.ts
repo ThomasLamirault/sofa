@@ -9,6 +9,8 @@ afterEach(() => {
 describe("httpSofaAPI Deploy Targets", () => {
   it("lists, creates, updates, and deletes targets through the deploy-target API", async () => {
     const target: DeployTarget = {
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
       id: "target-1",
       name: "Production",
       target_type: "ssh",
@@ -38,6 +40,21 @@ describe("httpSofaAPI Deploy Targets", () => {
       ["/api/deploy-targets/target-1", "PATCH"],
       ["/api/deploy-targets/target-1", "DELETE"],
     ]);
+  });
+
+  it("lists configured deploy targets from the deploy-targets endpoint", async () => {
+    const targets = [{ id: "target-1", name: "Production" }];
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => targets,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(httpSofaAPI.listDeployTargets()).resolves.toEqual(targets);
+    expect(fetchMock).toHaveBeenCalledWith("/api/deploy-targets", {
+      headers: { "Content-Type": "application/json" },
+    });
   });
 });
 
