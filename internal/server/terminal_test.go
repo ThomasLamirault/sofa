@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -188,18 +189,12 @@ printf 'CONFIRMED:%s\n' "$answer"
 
 	readUntil("CONFIRMED:approved")
 
-	// 5. Verify StageRun tokens and ticket status updated via bridge callback
-	deadline := time.Now().Add(3 * time.Second)
-	for {
+	// 5. Verify StageRun tokens and ticket status updated via bridge callback.
+	waitForTestCondition(t, "stage run metrics", func() (bool, string) {
 		code, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/runs", nil)
-		if code == http.StatusOK && strings.Contains(string(runsRaw), `"tokens_in":1200`) && strings.Contains(string(runsRaw), `"status":"ready"`) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for stage run metrics; last response (%d): %s", code, runsRaw)
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
+		ready := code == http.StatusOK && strings.Contains(string(runsRaw), `"tokens_in":1200`) && strings.Contains(string(runsRaw), `"status":"ready"`)
+		return ready, fmt.Sprintf("response (%d): %s", code, runsRaw)
+	})
 
 	// 6. Reconnect a second WebSocket and verify history replay includes prior output
 	conn2, _, err := websocket.Dial(wsCtx, wsURL, nil)

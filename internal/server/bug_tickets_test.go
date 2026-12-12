@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
@@ -131,17 +131,28 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("rerun test stage: %d %s", code, raw)
 	}
 
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		_, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+parent.ID+"/runs", nil)
-		if strings.Contains(string(runsRaw), `"status":"ready"`) {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("timed out waiting for test run ready: %s", runsRaw)
-		}
-		time.Sleep(50 * time.Millisecond)
+	var runResp struct {
+		ID string `json:"id"`
 	}
+	if err := json.Unmarshal(raw, &runResp); err != nil {
+		t.Fatalf("decode rerun response %q: %v", raw, err)
+	}
+	waitForTestCondition(t, "test stage run ready", func() (bool, string) {
+		_, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+parent.ID+"/runs", nil)
+		var runs []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		if err := json.Unmarshal(runsRaw, &runs); err != nil {
+			return false, fmt.Sprintf("could not decode runs %q: %v", runsRaw, err)
+		}
+		for _, run := range runs {
+			if run.ID == runResp.ID && run.Status == "ready" {
+				return true, string(runsRaw)
+			}
+		}
+		return false, string(runsRaw)
+	})
 
 	// 3. Verify HTTP status codes seen by fake-pi (401 on wrong token, 201 on valid bridge token)
 	statusRaw, err := os.ReadFile(statusFile)
