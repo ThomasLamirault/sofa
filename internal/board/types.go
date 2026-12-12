@@ -565,3 +565,188 @@ type StageRun struct {
 	StartedAt      time.Time       `json:"started_at"`
 	EndedAt        *time.Time      `json:"ended_at,omitempty"`
 }
+
+const (
+	TagNeedsReview         = "Needs review"
+	TagManagerCancellation = "manager cancellation"
+)
+
+type ManagerTrigger string
+
+const (
+	ManagerTriggerPeriodic ManagerTrigger = "periodic"
+	ManagerTriggerDone     ManagerTrigger = "done"
+	ManagerTriggerManual   ManagerTrigger = "manual"
+)
+
+type ManagerRunStatus string
+
+const (
+	ManagerStatusIdle         ManagerRunStatus = "idle"
+	ManagerStatusRunning      ManagerRunStatus = "running"
+	ManagerStatusWaitingInput ManagerRunStatus = "waiting_input"
+	ManagerStatusReady        ManagerRunStatus = "ready"
+	ManagerStatusUnchanged    ManagerRunStatus = "unchanged"
+	ManagerStatusFailed       ManagerRunStatus = "failed"
+	ManagerStatusCancelled    ManagerRunStatus = "cancelled"
+)
+
+type ProposalKind string
+
+const (
+	ProposalKindArchiveTicket ProposalKind = "archive_ticket"
+	ProposalKindNeedsReview   ProposalKind = "needs_review"
+	ProposalKindOrphanCleanup ProposalKind = "orphan_cleanup"
+)
+
+func (k ProposalKind) Valid() bool {
+	switch k {
+	case ProposalKindArchiveTicket, ProposalKindNeedsReview, ProposalKindOrphanCleanup:
+		return true
+	default:
+		return false
+	}
+}
+
+type ProposalStatus string
+
+const (
+	ProposalStatusPending   ProposalStatus = "pending"
+	ProposalStatusApproved  ProposalStatus = "approved"
+	ProposalStatusDismissed ProposalStatus = "dismissed"
+)
+
+func (s ProposalStatus) Valid() bool {
+	switch s {
+	case ProposalStatusPending, ProposalStatusApproved, ProposalStatusDismissed:
+		return true
+	default:
+		return false
+	}
+}
+
+type FactoryManagerConfig struct {
+	Enabled          bool       `json:"enabled"`
+	AgentProfileID   *string    `json:"agent_profile_id,omitempty"`
+	AgentProfileName string     `json:"agent_profile_name,omitempty"`
+	IntervalSeconds  int        `json:"interval_seconds"`
+	CheckOnDone      bool       `json:"check_on_done"`
+	SystemPrompt     string     `json:"system_prompt"`
+	LastStateHash    string     `json:"last_state_hash,omitempty"`
+	LastCheckedAt    *time.Time `json:"last_checked_at,omitempty"`
+	NextCheckAt      *time.Time `json:"next_check_at,omitempty"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+type UpdateFactoryManagerConfigInput struct {
+	Enabled         *bool   `json:"enabled"`
+	AgentProfileID  *string `json:"agent_profile_id"`
+	ClearProfile    bool    `json:"clear_profile"`
+	IntervalSeconds *int    `json:"interval_seconds"`
+	CheckOnDone     *bool   `json:"check_on_done"`
+	SystemPrompt    *string `json:"system_prompt"`
+}
+
+func (in *UpdateFactoryManagerConfigInput) NormalizeAndValidate() error {
+	if in.IntervalSeconds != nil && *in.IntervalSeconds < 0 {
+		return ErrInvalidInput
+	}
+	if in.AgentProfileID != nil {
+		trimmed := strings.TrimSpace(*in.AgentProfileID)
+		if trimmed == "" {
+			in.AgentProfileID = nil
+			in.ClearProfile = true
+		} else {
+			in.AgentProfileID = &trimmed
+		}
+	}
+	return nil
+}
+
+type ManagerRun struct {
+	ID              string           `json:"id"`
+	Trigger         ManagerTrigger   `json:"trigger"`
+	TriggerTicketID *string          `json:"trigger_ticket_id,omitempty"`
+	Status          ManagerRunStatus `json:"status"`
+	StateHash       string           `json:"state_hash,omitempty"`
+	Summary         string           `json:"summary"`
+	AuditReport     string           `json:"audit_report,omitempty"`
+	TokensIn        int              `json:"tokens_in"`
+	TokensOut       int              `json:"tokens_out"`
+	ErrorMessage    string           `json:"error_message,omitempty"`
+	StartedAt       time.Time        `json:"started_at"`
+	FinishedAt      *time.Time       `json:"finished_at,omitempty"`
+}
+
+type ManagerProposal struct {
+	ID           string         `json:"id"`
+	ManagerRunID *string        `json:"manager_run_id,omitempty"`
+	Kind         ProposalKind   `json:"kind"`
+	Status       ProposalStatus `json:"status"`
+	Fingerprint  string         `json:"fingerprint"`
+	Title        string         `json:"title"`
+	Reason       string         `json:"reason"`
+	TicketID     *string        `json:"ticket_id,omitempty"`
+	TicketTitle  string         `json:"ticket_title,omitempty"`
+	TicketStage  Stage          `json:"ticket_stage,omitempty"`
+	ProjectID    *string        `json:"project_id,omitempty"`
+	ProjectName  string         `json:"project_name,omitempty"`
+	Repository   string         `json:"repository,omitempty"`
+	BranchName   string         `json:"branch_name,omitempty"`
+	WorktreePath string         `json:"worktree_path,omitempty"`
+	WorkflowID   string         `json:"workflow_id,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	ResolvedAt   *time.Time     `json:"resolved_at,omitempty"`
+}
+
+type CreateManagerProposalInput struct {
+	ManagerRunID *string        `json:"manager_run_id"`
+	Kind         ProposalKind   `json:"kind"`
+	Fingerprint  string         `json:"fingerprint"`
+	Title        string         `json:"title"`
+	Reason       string         `json:"reason"`
+	TicketID     *string        `json:"ticket_id"`
+	ProjectID    *string        `json:"project_id"`
+	Repository   string         `json:"repository"`
+	BranchName   string         `json:"branch_name"`
+	WorktreePath string         `json:"worktree_path"`
+	WorkflowID   string         `json:"workflow_id"`
+	Metadata     map[string]any `json:"metadata"`
+}
+
+func (in *CreateManagerProposalInput) NormalizeAndValidate() error {
+	if !in.Kind.Valid() {
+		return ErrInvalidInput
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	in.Reason = strings.TrimSpace(in.Reason)
+	in.Fingerprint = strings.TrimSpace(in.Fingerprint)
+	in.Repository = strings.TrimSpace(in.Repository)
+	in.BranchName = strings.TrimSpace(in.BranchName)
+	in.WorktreePath = strings.TrimSpace(in.WorktreePath)
+	in.WorkflowID = strings.TrimSpace(in.WorkflowID)
+	if in.Title == "" {
+		return ErrInvalidInput
+	}
+	if in.Kind == ProposalKindArchiveTicket || in.Kind == ProposalKindNeedsReview {
+		if in.TicketID == nil || strings.TrimSpace(*in.TicketID) == "" {
+			return ErrInvalidInput
+		}
+	}
+	if in.Kind == ProposalKindOrphanCleanup {
+		if in.BranchName == "" && in.WorktreePath == "" && in.WorkflowID == "" {
+			return ErrInvalidInput
+		}
+	}
+	return nil
+}
+
+type FactoryManagerState struct {
+	Config       FactoryManagerConfig `json:"config"`
+	Status       ManagerRunStatus     `json:"status"`
+	ActiveRunID  string               `json:"active_run_id,omitempty"`
+	PendingCheck bool                 `json:"pending_check"`
+	Runs         []ManagerRun         `json:"runs"`
+	Proposals    []ManagerProposal    `json:"proposals"`
+}

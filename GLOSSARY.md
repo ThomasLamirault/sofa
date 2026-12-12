@@ -30,6 +30,18 @@ _Avoid_: Severity, urgency
 The permanent, read-only historical store for Tickets removed from the active Board from any Stage, viewable in the history panel.
 _Avoid_: Trash, bin, closed list
 
+**Factory Manager**:
+A Board-wide supervisor spanning all Stages that periodically—and whenever a Ticket enters `Done`—audits consistency across Projects, Repositories, Tickets, and execution state, raising review findings and non-destructive proposals under human control.
+_Avoid_: Board manager, supervisor, watchdog, cleanup bot
+
+**Manager Run**:
+A single audit execution of the Factory Manager—triggered on a configured interval, when a Ticket enters `Done`, or manually—producing a persisted terminal log, audit report, and zero or more Manager Proposals.
+_Avoid_: Manager job, check tick, audit job
+
+**Manager Proposal**:
+A persisted, actionable finding raised by a Manager Run—such as proposing to Archive an obsolete Ticket, flagging a Ticket for review, or cleaning up an orphaned Git branch, Workspace, or workflow—carrying its reason and approval lifecycle (`pending`, `approved`, `dismissed`).
+_Avoid_: Alert, suggestion, cleanup task
+
 ### Execution & Agents
 
 **Agent Profile**:

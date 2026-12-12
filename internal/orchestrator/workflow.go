@@ -68,6 +68,7 @@ type Activities struct {
 	RunStageFn               func(ctx context.Context, in RunStageInput) (RunStageResult, error)
 	EvaluateTransitionGateFn func(ctx context.Context, in EvaluateTransitionGateInput) (EvaluateTransitionGateResult, error)
 	CleanupWorkspaceFn       func(ctx context.Context, ticketID string) error
+	RunFactoryManagerCheckFn func(ctx context.Context, in RunManagerCheckInput) (RunManagerCheckResult, error)
 }
 
 func (a *Activities) RunStage(ctx context.Context, in RunStageInput) (RunStageResult, error) {

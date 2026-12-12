@@ -3,6 +3,7 @@ package skills_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/ThomasLamirault/SoFa/internal/skills"
@@ -53,5 +54,32 @@ func TestScanLibraryHandlesNestedCategoriesSymlinksAndSingleSkillDir(t *testing.
 	single, err := skills.ScanLibrary(skills.Library{ID: "lib-2", Label: "Single", Path: extSkill})
 	if err != nil || len(single) != 1 || single[0].Name != "sre-deploy" {
 		t.Fatalf("expected single skill discovery, got %+v (err=%v)", single, err)
+	}
+}
+
+func TestBuildActiveSkillsPromptEmbedsSkillInstructionsAndHandlesMissingPaths(t *testing.T) {
+	grillDir := filepath.Join(t.TempDir(), "grilling")
+	if err := os.MkdirAll(grillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	skillContent := "---\nname: grilling\ndescription: Grill the user relentlessly\n---\n\nInterview the user in rounds before writing design.md.\n"
+	if err := os.WriteFile(filepath.Join(grillDir, "SKILL.md"), []byte(skillContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	section, names := skills.BuildActiveSkillsPrompt([]string{grillDir, "/nonexistent/custom-skill"})
+	if len(names) != 2 || names[0] != "grilling" || names[1] != "custom-skill" {
+		t.Fatalf("unexpected skill names: %v", names)
+	}
+	for _, want := range []string{
+		"## Active Skills (MANDATORY)",
+		"### Skill: grilling",
+		"Interview the user in rounds before writing design.md.",
+		"### Skill: custom-skill",
+		"--skill /nonexistent/custom-skill",
+	} {
+		if !strings.Contains(section, want) {
+			t.Fatalf("expected %q in active skills prompt:\n%s", want, section)
+		}
 	}
 }

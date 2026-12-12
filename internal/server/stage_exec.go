@@ -17,6 +17,7 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/gitops"
 	"github.com/ThomasLamirault/SoFa/internal/orchestrator"
 	"github.com/ThomasLamirault/SoFa/internal/runner"
+	"github.com/ThomasLamirault/SoFa/internal/skills"
 )
 
 func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
@@ -389,6 +390,8 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		}
 	}
 
+	activeSkillsPrompt, activeSkillNames := skills.BuildActiveSkillsPrompt(profile.SelectedSkills)
+
 	var sysPromptParts []string
 	if def := defaultStagePrompt(t.Stage, artifactDir); def != "" {
 		sysPromptParts = append(sysPromptParts, def)
@@ -399,11 +402,17 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	if profile.SystemPrompt != "" {
 		sysPromptParts = append(sysPromptParts, profile.SystemPrompt)
 	}
+	if activeSkillsPrompt != "" {
+		sysPromptParts = append(sysPromptParts, activeSkillsPrompt)
+	}
 	if deployPrompt != "" {
 		sysPromptParts = append(sysPromptParts, deployPrompt)
 	}
 
 	var initialBuilder strings.Builder
+	if len(activeSkillNames) > 0 {
+		fmt.Fprintf(&initialBuilder, "ActiveSkills (MANDATORY — apply immediately using their full workflow): %s\n", strings.Join(activeSkillNames, ", "))
+	}
 	fmt.Fprintf(&initialBuilder, "Ticket: %s\nStage: %s\nRepository: %s\nBranch: %s\nArtifactsDir: %s\n",
 		t.Title, t.Stage, effectiveRepo, ws.Branch, artifactDir)
 	if project != nil {

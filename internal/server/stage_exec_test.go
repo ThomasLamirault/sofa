@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,5 +143,115 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 	if queuedHeartbeats.Load() < 2 {
 		t.Fatalf("expected an initial and periodic heartbeat while queued in scheduler.Acquire, got %d", queuedHeartbeats.Load())
+	}
+}
+
+func TestExecuteStageRunActivelyInvokesSelectedSkillsOnDesignColumn(t *testing.T) {
+	ctx := context.Background()
+	store := openIsolatedTestStore(t)
+
+	// Create a real "grill" skill directory on disk.
+	grillDir := filepath.Join(t.TempDir(), "grill")
+	if err := os.MkdirAll(grillDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	const grillBody = "Interview the user relentlessly in numbered rounds (Q1, Q2) before finalizing design.md."
+	if err := os.WriteFile(
+		filepath.Join(grillDir, "SKILL.md"),
+		[]byte("---\nname: grill\ndescription: Grill the user on design decisions\n---\n\n"+grillBody+"\n"),
+		0o644,
+	); err != nil {
+		t.Fatal(err)
+	}
+
+	// Fake pi script that captures all CLI arguments to a file and reports ready.
+	binDir := t.TempDir()
+	argsFile := filepath.Join(binDir, "pi-args.txt")
+	fakePi := filepath.Join(binDir, "fake-pi")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "` + argsFile + `"
+curl -s -X POST "$SOFA_BRIDGE_URL" \
+  -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"ready","tokens_in":10,"tokens_out":10}' >/dev/null
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create an Agent Profile with the grill skill selected and assign it to Design.
+	prof, err := store.CreateAgentProfile(ctx, board.AgentProfileInput{
+		Name:           "Design-Grill",
+		Provider:       "anthropic",
+		Model:          "claude-sonnet-4-5",
+		SelectedSkills: []string{grillDir},
+	})
+	if err != nil {
+		t.Fatalf("create profile: %v", err)
+	}
+	b, err := store.GetDefaultBoard(ctx, board.BoardFilter{})
+	if err != nil {
+		t.Fatalf("get board: %v", err)
+	}
+	var designColID string
+	for _, col := range b.Columns {
+		if col.Stage == board.StageDesign {
+			designColID = col.ID
+		}
+	}
+	if _, err := store.UpdateColumn(ctx, designColID, board.UpdateColumnInput{AgentProfileID: &prof.ID}); err != nil {
+		t.Fatalf("assign profile to design: %v", err)
+	}
+
+	tk, err := store.CreateTicket(ctx, board.CreateTicketInput{
+		Title:       "Design new notification system",
+		Description: "Need email and webhook alerts",
+	})
+	if err != nil {
+		t.Fatalf("create ticket: %v", err)
+	}
+	tk, err = store.MoveTicket(ctx, tk.ID, board.StageDesign)
+	if err != nil {
+		t.Fatalf("move ticket to design: %v", err)
+	}
+
+	srv := server.New(server.Config{
+		Store:        store,
+		Runner:       runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
+		DataDir:      t.TempDir(),
+		Orchestrator: noOpStageOrchestrator{},
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	srv.SetBridgeBaseURL(ts.URL)
+
+	res, err := srv.ExecuteStageRunWithHeartbeat(ctx, orchestrator.RunStageInput{
+		TicketID:       tk.ID,
+		Stage:          board.StageDesign,
+		SessionID:      "sess-grill",
+		TimeoutSeconds: 60,
+	}, func(context.Context, any) {})
+	if err != nil {
+		t.Fatalf("ExecuteStageRun failed: %v", err)
+	}
+	if res.Status != board.StatusReady {
+		t.Fatalf("expected ready, got %+v", res)
+	}
+
+	rawArgs, err := os.ReadFile(argsFile)
+	if err != nil {
+		t.Fatalf("read captured args: %v", err)
+	}
+	argsStr := string(rawArgs)
+	for _, want := range []string{
+		"--skill\n" + grillDir,
+		"## Active Skills (MANDATORY)",
+		"### Skill: grill",
+		grillBody,
+		"ActiveSkills (MANDATORY — apply immediately using their full workflow): grill",
+	} {
+		if !strings.Contains(argsStr, want) {
+			t.Fatalf("expected %q in pi args:\n%s", want, argsStr)
+		}
 	}
 }

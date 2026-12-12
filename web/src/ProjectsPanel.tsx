@@ -362,11 +362,22 @@ export function ProjectsPanel({
             </label>
             <input
               id="proj-repo"
+              list="proj-repo-options"
               value={repository}
               onChange={(e) => setRepository(e.target.value)}
               placeholder="~/Workspaces/WorkspaceDev/sofa or https://github.com/owner/repo"
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
             />
+            <datalist id="proj-repo-options">
+              {Array.from(
+                new Set([
+                  ...projects.map((p) => p.repository).filter(Boolean),
+                  ...deployTargets.map((dt) => dt.default_repository).filter(Boolean),
+                ]),
+              ).map((repo) => (
+                <option key={repo} value={repo} />
+              ))}
+            </datalist>
           </div>
         </div>
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

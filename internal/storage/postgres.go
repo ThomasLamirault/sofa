@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io/fs"
 	"sort"
+	"strings"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/migrations"
@@ -58,9 +59,29 @@ func (s *Store) Close() {
 	s.pool.Close()
 }
 
+// ErrNonTestDatabase is returned by ResetForTest when the connected PostgreSQL
+// database name does not end with "_test", preventing accidental truncation of
+// development or production databases.
+var ErrNonTestDatabase = errors.New("refusing ResetForTest on non-test database")
+
+func isTestDatabaseName(dbName string) bool {
+	name := strings.ToLower(strings.TrimSpace(dbName))
+	return len(name) > len("_test") && strings.HasSuffix(name, "_test")
+}
+
 func (s *Store) ResetForTest(ctx context.Context) error {
-	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE transition_decisions, app_settings, ticket_artifacts, stage_runs, tickets, projects, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
+	var dbName string
+	if err := s.pool.QueryRow(ctx, `SELECT current_database()`).Scan(&dbName); err != nil {
+		return fmt.Errorf("check current database before reset: %w", err)
+	}
+	if !isTestDatabaseName(dbName) {
+		return fmt.Errorf("%w %q: database name must end with \"_test\"", ErrNonTestDatabase, dbName)
+	}
+	if _, err := s.pool.Exec(ctx, `TRUNCATE TABLE manager_proposals, manager_runs, factory_manager_config, transition_decisions, app_settings, ticket_artifacts, stage_runs, tickets, projects, columns, boards, agent_profiles, deploy_targets, skill_libraries CASCADE`); err != nil {
 		return fmt.Errorf("truncate tables: %w", err)
+	}
+	if _, err := s.pool.Exec(ctx, `INSERT INTO factory_manager_config (id, enabled, interval_seconds, check_on_done) VALUES ('default', FALSE, 1800, TRUE) ON CONFLICT (id) DO NOTHING`); err != nil {
+		return fmt.Errorf("seed factory manager config: %w", err)
 	}
 	return s.ensureDefaultBoard(ctx)
 }

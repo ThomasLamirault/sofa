@@ -1,1 +1,38 @@
 @import "tailwindcss";
+
+/* The existing slate utilities become semantic surface/text tokens in light mode. */
+[data-theme="light"] {
+  color-scheme: light;
+  --color-slate-950: #f8fafc;
+  --color-slate-900: #ffffff;
+  --color-slate-800: #e2e8f0;
+  --color-slate-700: #cbd5e1;
+  --color-slate-600: #94a3b8;
+  --color-slate-500: #64748b;
+  --color-slate-400: #64748b;
+  --color-slate-300: #475569;
+  --color-slate-200: #334155;
+  --color-slate-100: #1e293b;
+  --color-slate-50: #0f172a;
+}
+
+[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+[data-theme="light"] .text-white {
+  color: #1e293b;
+}
+
+[data-theme="light"] .bg-indigo-600.text-white {
+  color: #ffffff;
+}
+
+/* Pastel status text is too low-contrast on pale surfaces; keep these accents distinct. */
+[data-theme="light"] .text-indigo-300 { color: #4338ca; }
+[data-theme="light"] .text-emerald-300 { color: #047857; }
+[data-theme="light"] .text-rose-300 { color: #be123c; }
+[data-theme="light"] .text-amber-300 { color: #a16207; }
+[data-theme="light"] .text-sky-300 { color: #0369a1; }
+[data-theme="light"] .text-purple-300 { color: #7e22ce; }
+[data-theme="light"] .text-cyan-300 { color: #0e7490; }

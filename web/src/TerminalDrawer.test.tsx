@@ -210,4 +210,63 @@ describe("TerminalDrawer xterm buffering", () => {
       globalThis.WebSocket = origWS;
     }
   });
+
+  it("scrolls the terminal drawer into view on mount and whenever scrollNonce increments", async () => {
+    const scrollIntoView = vi.fn();
+    const origScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const transport: TerminalTransport = {
+        connect: () => ({ sendInput() {}, resize() {}, close() {} }),
+      };
+      const ticket: Ticket = {
+        id: "t-scroll",
+        board_id: "b-1",
+        column_id: "c-design",
+        stage: "design",
+        title: "Scroll test",
+        description: "",
+        priority: "medium",
+        tags: [],
+        repository: "",
+        execution_status: "running",
+        column_entered_at: "2026-12-12T10:00:00Z",
+        archived_at: null,
+        created_at: "2026-12-12T10:00:00Z",
+        updated_at: "2026-12-12T10:00:00Z",
+      };
+
+      const { rerender } = render(
+        <TerminalDrawer
+          ticket={ticket}
+          scrollNonce={1}
+          transport={transport}
+          onRerun={async () => {}}
+          onClose={() => {}}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "end" });
+      });
+      expect(scrollIntoView).toHaveBeenCalledTimes(1);
+
+      // Re-clicking Terminal on the same ticket increments scrollNonce -> scrolls again
+      rerender(
+        <TerminalDrawer
+          ticket={ticket}
+          scrollNonce={2}
+          transport={transport}
+          onRerun={async () => {}}
+          onClose={() => {}}
+        />,
+      );
+
+      await waitFor(() => {
+        expect(scrollIntoView).toHaveBeenCalledTimes(2);
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
 });

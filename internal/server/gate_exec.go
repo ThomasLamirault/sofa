@@ -174,6 +174,9 @@ func (s *Server) EvaluateTransitionGate(ctx context.Context, in orchestrator.Eva
 			Reason:     reason,
 		})
 		s.events.publish("ticket.moved", moved)
+		if moved.Stage == board.StageDone {
+			s.notifyTicketEnteredDone(ctx, moved.ID)
+		}
 		nextTimeout := 1800
 		if col, cErr := s.store.GetColumnByID(ctx, moved.ColumnID); cErr == nil && col.TimeoutSeconds >= 30 {
 			nextTimeout = col.TimeoutSeconds
@@ -201,6 +204,9 @@ func (s *Server) EvaluateTransitionGate(ctx context.Context, in orchestrator.Eva
 			Reason:     reason,
 		})
 		s.events.publish("ticket.moved", moved)
+		if moved.Stage == board.StageDone {
+			s.notifyTicketEnteredDone(ctx, moved.ID)
+		}
 		nextTimeout := 1800
 		if col, cErr := s.store.GetColumnByID(ctx, moved.ColumnID); cErr == nil && col.TimeoutSeconds >= 30 {
 			nextTimeout = col.TimeoutSeconds

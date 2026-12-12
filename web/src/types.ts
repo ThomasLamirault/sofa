@@ -188,6 +188,7 @@ export interface DeployTarget {
 }
 
 export type DeployTargetInput = Omit<DeployTarget, "id">;
+export type UpdateDeployTargetInput = Partial<DeployTargetInput>;
 
 export interface UpdateColumnInput {
   agent_profile_id?: string;
@@ -219,6 +220,92 @@ export interface TerminalConnection {
 
 export interface TerminalTransport {
   connect(ticketId: string, onData: (chunk: string) => void): TerminalConnection;
+  connectManager?(onData: (chunk: string) => void): TerminalConnection;
+}
+
+export type ManagerTrigger = "periodic" | "done" | "manual";
+export type ManagerRunStatus =
+  | "idle"
+  | "running"
+  | "waiting_input"
+  | "ready"
+  | "unchanged"
+  | "failed"
+  | "cancelled";
+export type ProposalKind = "archive_ticket" | "needs_review" | "orphan_cleanup";
+export type ProposalStatus = "pending" | "approved" | "dismissed";
+
+export interface FactoryManagerConfig {
+  enabled: boolean;
+  agent_profile_id?: string | null;
+  agent_profile_name?: string;
+  interval_seconds: number;
+  check_on_done: boolean;
+  system_prompt: string;
+  last_state_hash?: string;
+  last_checked_at?: string | null;
+  next_check_at?: string | null;
+  updated_at: string;
+}
+
+export interface UpdateFactoryManagerConfigInput {
+  enabled?: boolean;
+  agent_profile_id?: string;
+  clear_profile?: boolean;
+  interval_seconds?: number;
+  check_on_done?: boolean;
+  system_prompt?: string;
+}
+
+export interface ManagerRun {
+  id: string;
+  trigger: ManagerTrigger;
+  trigger_ticket_id?: string | null;
+  status: ManagerRunStatus;
+  state_hash?: string;
+  summary: string;
+  audit_report?: string;
+  tokens_in: number;
+  tokens_out: number;
+  error_message?: string;
+  started_at: string;
+  finished_at?: string | null;
+}
+
+export interface ManagerProposal {
+  id: string;
+  manager_run_id?: string | null;
+  kind: ProposalKind;
+  status: ProposalStatus;
+  fingerprint: string;
+  title: string;
+  reason: string;
+  ticket_id?: string | null;
+  ticket_title?: string;
+  ticket_stage?: Stage;
+  project_id?: string | null;
+  project_name?: string;
+  repository?: string;
+  branch_name?: string;
+  worktree_path?: string;
+  workflow_id?: string;
+  metadata?: Record<string, unknown>;
+  created_at: string;
+  resolved_at?: string | null;
+}
+
+export interface FactoryManagerState {
+  config: FactoryManagerConfig;
+  status: ManagerRunStatus;
+  active_run_id?: string;
+  pending_check: boolean;
+  runs: ManagerRun[];
+  proposals: ManagerProposal[];
+}
+
+export interface BulkApproveResult {
+  approved: ManagerProposal[];
+  errors: Record<string, string>;
 }
 
 export interface AppSettings {
@@ -287,6 +374,7 @@ export interface SofaAPI {
 
   listDeployTargets(): Promise<DeployTarget[]>;
   createDeployTarget(input: DeployTargetInput): Promise<DeployTarget>;
+  updateDeployTarget(id: string, input: UpdateDeployTargetInput): Promise<DeployTarget>;
   deleteDeployTarget(id: string): Promise<void>;
 
   updateColumn(id: string, input: UpdateColumnInput): Promise<Column>;
@@ -300,4 +388,12 @@ export interface SofaAPI {
   deleteProject(id: string): Promise<void>;
   putProjectVariable(projectId: string, name: string, value: string): Promise<Project>;
   deleteProjectVariable(projectId: string, name: string): Promise<Project>;
+
+  getFactoryManager?(): Promise<FactoryManagerState>;
+  updateFactoryManagerConfig?(input: UpdateFactoryManagerConfigInput): Promise<FactoryManagerConfig>;
+  triggerFactoryManagerRun?(): Promise<{ status: string }>;
+  getManagerRunLog?(runId: string): Promise<{ run_id: string; log: string }>;
+  approveManagerProposal?(id: string): Promise<ManagerProposal>;
+  dismissManagerProposal?(id: string): Promise<ManagerProposal>;
+  bulkApproveManagerProposals?(ids: string[]): Promise<BulkApproveResult>;
 }

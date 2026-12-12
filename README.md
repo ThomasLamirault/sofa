@@ -11,6 +11,12 @@
 
 > Move a Ticket from **Draft** → **Design** → **Implement** → **Test** → **Deploy** → **Done** on a Trello-style board, assign a dedicated AI profile and Skills to each column, answer the agent live in the embedded terminal, review Draft PRs and coverage badges, and export a consolidated final report.
 
+## Live Preview
+
+![SoFa Live Board & Factory Manager Animation](./docs/assets/sofa-live-demo.svg)
+
+*Tickets flowing across `Draft → Design (grilling) → Implement → Test (Laya Gate) → Deploy → Done`, while the Board-wide **Factory Manager** audits PostgreSQL, Git branches, and Temporal workflows, flags duplicate Tickets (`Needs review` + `manager cancellation`), and applies approved cleanups atomically.*
+
 ---
 
 ## Architecture Overview
@@ -38,6 +44,10 @@ flowchart LR
   - Drag Tickets forward, backward (`Test` → `Implement` hands off `test-report.md`), or reopen from `Done` at any time — SoFa never auto-moves a Ticket.
   - Non-preemptive per-column priority queue (`High > Medium > Low`, then FIFO) with configurable concurrency and execution timeout.
   - Permanent read-only **Archive** accessible from any Stage: cancels active runs, cleans up the local Git Workspace, and preserves all Artifacts, Stage Runs, and final reports.
+- **Board-Wide Factory Manager (Hybrid Consistency Supervisor)**
+  - Collapsible horizontal bar spanning all six Stages with a configurable check interval, automatic audits whenever a Ticket enters `Done`, and a shared interactive PTY terminal.
+  - Deterministic Go collector (PostgreSQL + Git branches/worktrees + Temporal workflows, 0-token hash skip when unchanged) paired with an assigned Agent Profile to detect duplicates and drift.
+  - Strictly non-destructive proposals (`archive_ticket` with synchronized `Needs review` + `manager cancellation` tags, `needs_review`, and `orphan_cleanup`) executed atomically only on human approval (single or bulk).
 - **Projects with Repositories & Vault-Backed Variables**
   - Dedicated **Projects** tab to configure reusable projects combining a local or remote Git **Repository**, project context description, optional default **Deploy Target**, and **Project Variables** stored securely in OpenBao Vault.
   - Linking a Ticket to a Project automatically inherits its Repository/Deploy Target and injects its Vault variables into AI agents as environment variables (automatically redacted from PTY output and logs).

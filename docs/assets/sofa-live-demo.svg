@@ -1,0 +1,544 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 720" width="1200" height="720" role="img" aria-label="SoFa live board animation showing tickets flowing across Draft, Design, Implement, Test, Deploy, Done with the Factory Manager supervising consistency">
+  <defs>
+    <linearGradient id="bg-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#020617"/>
+      <stop offset="100%" stop-color="#070d1f"/>
+    </linearGradient>
+    <linearGradient id="mgr-grad" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0%" stop-color="#0f172a"/>
+      <stop offset="50%" stop-color="#131c35"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <filter id="card-shadow" x="-12%" y="-12%" width="124%" height="132%">
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#000000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="glow-indigo" x="-15%" y="-15%" width="130%" height="130%">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#6366f1" flood-opacity="0.55"/>
+    </filter>
+    <clipPath id="window-clip">
+      <rect x="0" y="0" width="1200" height="720" rx="14"/>
+    </clipPath>
+    <style>
+      .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+
+      /* === 16s master loop choreography ===
+         0-16%:  Ticket A in Implement (running), Ticket B in Draft -> Design (grilling)
+         16-24%: Ticket A glides Implement -> Test (PR #42, coverage badges appear)
+         34-42%: Laya Gate advances Ticket A: Test -> Deploy
+         48-56%: Ticket A glides Deploy -> Done -> triggers Factory Manager Done check!
+         54-68%: Factory Manager audits DB + Git + Temporal -> raises 2 proposals
+                 Duplicate Ticket C in Draft gets "Needs review" + "manager cancellation" tags
+         68-78%: User clicks Approve in Factory Manager bar -> Ticket C archives cleanly,
+                 orphan branch &amp; workflow cleaned, Ticket B glides Design -> Implement
+         78-94%: Board consistent toast + steady green state
+         94-100%: Smooth reset fade for seamless loop
+      */
+
+      /* Hero Ticket A: Implement(416,248) -> Test(611,248) -> Deploy(806,248) -> Done(1001,248) */
+      @keyframes ticketA-move {
+        0%, 15%   { transform: translate(416px, 248px); opacity: 1; }
+        18%       { transform: translate(513px, 236px) scale(1.03); opacity: 1; }
+        23%, 33%  { transform: translate(611px, 248px) scale(1); opacity: 1; }
+        36%       { transform: translate(708px, 236px) scale(1.03); opacity: 1; }
+        41%, 47%  { transform: translate(806px, 248px) scale(1); opacity: 1; }
+        50%       { transform: translate(903px, 236px) scale(1.03); opacity: 1; }
+        55%, 93%  { transform: translate(1001px, 248px) scale(1); opacity: 1; }
+        97%       { transform: translate(1001px, 248px); opacity: 0; }
+        98%       { transform: translate(416px, 248px); opacity: 0; }
+        100%      { transform: translate(416px, 248px); opacity: 1; }
+      }
+      .ticket-a { animation: ticketA-move 16s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+      /* Ticket A stage status badges */
+      @keyframes a-badge-running {
+        0%, 22%   { opacity: 1; }
+        24%, 34%  { opacity: 0; }
+        35%, 44%  { opacity: 1; }
+        46%, 100% { opacity: 0; }
+      }
+      @keyframes a-badge-ready {
+        0%, 22%   { opacity: 0; }
+        24%, 34%  { opacity: 1; }
+        35%, 44%  { opacity: 0; }
+        46%, 100% { opacity: 1; }
+      }
+      @keyframes a-metrics-show {
+        0%, 23%   { opacity: 0; }
+        26%, 94%  { opacity: 1; }
+        97%, 100% { opacity: 0; }
+      }
+      .a-running { animation: a-badge-running 16s linear infinite; }
+      .a-ready   { animation: a-badge-ready 16s linear infinite; }
+      .a-metrics { animation: a-metrics-show 16s linear infinite; }
+
+      /* Laya Gate advance flash between Test and Deploy */
+      @keyframes gate-flash {
+        0%, 31%   { opacity: 0; transform: translateY(4px); }
+        33%, 40%  { opacity: 1; transform: translateY(0px); }
+        43%, 100% { opacity: 0; transform: translateY(-2px); }
+      }
+      .gate-pill { animation: gate-flash 16s ease-in-out infinite; }
+
+      /* Hero Ticket B: Draft(26,248) -> Design(221,248) -> Implement(416,366) */
+      @keyframes ticketB-move {
+        0%, 6%    { transform: translate(26px, 248px); opacity: 1; }
+        10%       { transform: translate(123px, 236px) scale(1.03); opacity: 1; }
+        15%, 68%  { transform: translate(221px, 248px) scale(1); opacity: 1; }
+        72%       { transform: translate(318px, 300px) scale(1.03); opacity: 1; }
+        77%, 93%  { transform: translate(416px, 366px) scale(1); opacity: 1; }
+        97%       { transform: translate(416px, 366px); opacity: 0; }
+        98%       { transform: translate(26px, 248px); opacity: 0; }
+        100%      { transform: translate(26px, 248px); opacity: 1; }
+      }
+      .ticket-b { animation: ticketB-move 16s cubic-bezier(0.4, 0, 0.2, 1) infinite; }
+
+      @keyframes b-wait-badge {
+        0%, 14%   { opacity: 0; }
+        16%, 67%  { opacity: 1; }
+        70%, 100% { opacity: 0; }
+      }
+      @keyframes b-run-badge {
+        0%, 74%   { opacity: 0; }
+        76%, 94%  { opacity: 1; }
+        97%, 100% { opacity: 0; }
+      }
+      .b-wait { animation: b-wait-badge 16s linear infinite; }
+      .b-run  { animation: b-run-badge 16s linear infinite; }
+
+      /* Duplicate Ticket C in Draft(26,366): tagged at 60%, archived at 77% */
+      @keyframes ticketC-life {
+        0%, 75%   { transform: translate(26px, 366px) scale(1); opacity: 1; }
+        81%       { transform: translate(26px, 344px) scale(0.92); opacity: 0; }
+        96%       { transform: translate(26px, 366px) scale(0.96); opacity: 0; }
+        100%      { transform: translate(26px, 366px) scale(1); opacity: 1; }
+      }
+      @keyframes ticketC-tags {
+        0%, 58%   { opacity: 0; }
+        61%, 76%  { opacity: 1; }
+        80%, 100% { opacity: 0; }
+      }
+      .ticket-c      { animation: ticketC-life 16s ease-in-out infinite; }
+      .ticket-c-tags { animation: ticketC-tags 16s linear infinite; }
+
+      /* Factory Manager states */
+      @keyframes mgr-phase-idle {
+        0%, 51%   { opacity: 1; }
+        53%, 96%  { opacity: 0; }
+        98%, 100% { opacity: 1; }
+      }
+      @keyframes mgr-phase-audit {
+        0%, 51%   { opacity: 0; }
+        53%, 60%  { opacity: 1; }
+        62%, 100% { opacity: 0; }
+      }
+      @keyframes mgr-phase-proposals {
+        0%, 60%   { opacity: 0; }
+        62%, 76%  { opacity: 1; }
+        78%, 100% { opacity: 0; }
+      }
+      @keyframes mgr-phase-clean {
+        0%, 76%   { opacity: 0; }
+        79%, 96%  { opacity: 1; }
+        98%, 100% { opacity: 0; }
+      }
+      .mgr-idle      { animation: mgr-phase-idle 16s linear infinite; }
+      .mgr-audit     { animation: mgr-phase-audit 16s linear infinite; }
+      .mgr-proposals { animation: mgr-phase-proposals 16s linear infinite; }
+      .mgr-clean     { animation: mgr-phase-clean 16s linear infinite; }
+
+      /* Approve button highlight right before approval */
+      @keyframes approve-pulse {
+        0%, 70%   { filter: brightness(1); }
+        73%, 76%  { filter: brightness(1.35); }
+        78%, 100% { filter: brightness(1); }
+      }
+      .approve-btn { animation: approve-pulse 16s linear infinite; }
+
+      /* Pulsing live dot */
+      @keyframes pulse-dot {
+        0%, 100% { opacity: 1; }
+        50%      { opacity: 0.3; }
+      }
+      .pulse { animation: pulse-dot 1.2s ease-in-out infinite; }
+
+      /* Terminal synchronized log lines */
+      @keyframes term-1 { 0%, 4% { opacity: 0; } 7%, 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
+      @keyframes term-2 { 0%, 18% { opacity: 0; } 21%, 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
+      @keyframes term-3 { 0%, 52% { opacity: 0; } 55%, 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
+      @keyframes term-4 { 0%, 61% { opacity: 0; } 64%, 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
+      @keyframes term-5 { 0%, 77% { opacity: 0; } 80%, 95% { opacity: 1; } 98%, 100% { opacity: 0; } }
+      .t-line-1 { animation: term-1 16s linear infinite; }
+      .t-line-2 { animation: term-2 16s linear infinite; }
+      .t-line-3 { animation: term-3 16s linear infinite; }
+      .t-line-4 { animation: term-4 16s linear infinite; }
+      .t-line-5 { animation: term-5 16s linear infinite; }
+
+      /* Scanning progress bar inside Factory Manager during audit */
+      @keyframes scan-bar {
+        0%   { transform: translateX(-220px); }
+        100% { transform: translateX(1160px); }
+      }
+      .scan-sweep { animation: scan-bar 1.8s linear infinite; }
+
+      /* Blinking cursor in terminal input */
+      @keyframes blink {
+        0%, 49% { opacity: 1; }
+        50%, 100% { opacity: 0; }
+      }
+      .cursor-blink { animation: blink 1s step-end infinite; }
+    </style>
+  </defs>
+
+  <g clip-path="url(#window-clip)">
+    <!-- Base canvas -->
+    <rect x="0" y="0" width="1200" height="720" fill="url(#bg-grad)"/>
+
+    <!-- ==================== TOP HEADER BAR ==================== -->
+    <rect x="0" y="0" width="1200" height="50" fill="#020617"/>
+    <line x1="0" y1="50" x2="1200" y2="50" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Window traffic lights -->
+    <circle cx="24" cy="25" r="5.5" fill="#f43f5e" opacity="0.85"/>
+    <circle cx="42" cy="25" r="5.5" fill="#f59e0b" opacity="0.85"/>
+    <circle cx="60" cy="25" r="5.5" fill="#10b981" opacity="0.85"/>
+
+    <!-- Brand -->
+    <text x="82" y="31" fill="#ffffff" font-size="18" font-weight="700" class="sans">SoFa</text>
+    <rect x="134" y="14" width="106" height="22" rx="5" fill="#312e81" fill-opacity="0.55" stroke="#6366f1" stroke-opacity="0.35"/>
+    <text x="145" y="29" fill="#a5b4fc" font-size="11" font-weight="600" class="sans">Software Factory</text>
+
+    <rect x="250" y="14" width="88" height="22" rx="5" fill="#0f172a" stroke="#1e293b"/>
+    <text x="261" y="29" fill="#94a3b8" font-size="11" class="sans">Temporal UI ↗</text>
+
+    <!-- Header right controls -->
+    <rect x="640" y="12" width="108" height="26" rx="7" fill="#0f172a" stroke="#1e293b"/>
+    <text x="652" y="29" fill="#cbd5e1" font-size="11" class="sans">SoFa App ▾</text>
+
+    <rect x="756" y="12" width="76" height="26" rx="7" fill="#0f172a" stroke="#334155"/>
+    <text x="774" y="29" fill="#cbd5e1" font-size="11.5" font-weight="500" class="sans">Archive</text>
+
+    <rect x="840" y="12" width="78" height="26" rx="7" fill="#0f172a" stroke="#334155"/>
+    <text x="857" y="29" fill="#cbd5e1" font-size="11.5" font-weight="500" class="sans">Settings</text>
+
+    <rect x="926" y="12" width="124" height="26" rx="7" fill="#312e81" fill-opacity="0.45" stroke="#6366f1" stroke-opacity="0.55"/>
+    <text x="945" y="29" fill="#c7d2fe" font-size="11.5" font-weight="600" class="sans">⊞ Projects</text>
+
+    <rect x="1058" y="12" width="122" height="26" rx="7" fill="#4f46e5"/>
+    <text x="1077" y="29" fill="#ffffff" font-size="11.5" font-weight="600" class="sans">+ New Ticket</text>
+
+    <!-- ==================== FACTORY MANAGER CROSS-STAGE PANEL ==================== -->
+    <rect x="18" y="60" width="1164" height="106" rx="11" fill="url(#mgr-grad)" stroke="#334155" stroke-width="1"/>
+    <line x1="18" y1="98" x2="1182" y2="98" stroke="#1e293b" stroke-width="1"/>
+
+    <!-- Factory Manager header left -->
+    <path d="M36 71 l7 -3 l7 3 v5.5 c0 4.2 -3 7.5 -7 8.8 c-4 -1.3 -7 -4.6 -7 -8.8 z" fill="none" stroke="#818cf8" stroke-width="1.6"/>
+    <path d="M40 77 l2.2 2.2 l4.2 -4.4" fill="none" stroke="#818cf8" stroke-width="1.5" stroke-linecap="round"/>
+    <text x="58" y="83" fill="#ffffff" font-size="13.5" font-weight="700" class="sans">Factory Manager</text>
+
+    <!-- Dynamic Status Pill in Manager Header -->
+    <g class="mgr-idle">
+      <rect x="180" y="69" width="52" height="20" rx="5" fill="#064e3b" fill-opacity="0.65"/>
+      <text x="191" y="83" fill="#6ee7b7" font-size="10.5" class="mono">ready</text>
+      <text x="244" y="83" fill="#94a3b8" font-size="11.5" class="sans">Board consistent · 0 drift</text>
+    </g>
+    <g class="mgr-audit">
+      <rect x="180" y="69" width="66" height="20" rx="5" fill="#312e81" fill-opacity="0.85"/>
+      <circle cx="190" cy="79" r="3" fill="#818cf8" class="pulse"/>
+      <text x="198" y="83" fill="#c7d2fe" font-size="10.5" class="mono">running</text>
+      <text x="256" y="83" fill="#a5b4fc" font-size="11.5" font-weight="500" class="sans">Done trigger: auditing Git branches, Postgres &amp; Temporal...</text>
+    </g>
+    <g class="mgr-proposals">
+      <rect x="180" y="69" width="52" height="20" rx="5" fill="#064e3b" fill-opacity="0.65"/>
+      <text x="191" y="83" fill="#6ee7b7" font-size="10.5" class="mono">ready</text>
+      <rect x="242" y="68" width="138" height="22" rx="11" fill="#881337" fill-opacity="0.65" stroke="#f43f5e" stroke-opacity="0.65"/>
+      <circle cx="254" cy="79" r="3" fill="#fb7185" class="pulse"/>
+      <text x="263" y="83" fill="#fecdd3" font-size="11" font-weight="600" class="sans">2 proposals pending</text>
+    </g>
+    <g class="mgr-clean">
+      <rect x="180" y="69" width="52" height="20" rx="5" fill="#064e3b" fill-opacity="0.8"/>
+      <text x="191" y="83" fill="#6ee7b7" font-size="10.5" class="mono">ready</text>
+      <rect x="242" y="68" width="154" height="22" rx="11" fill="#064e3b" fill-opacity="0.6" stroke="#10b981" stroke-opacity="0.6"/>
+      <text x="254" y="83" fill="#a7f3d0" font-size="11" font-weight="600" class="sans">✓ Consistency restored</text>
+    </g>
+
+    <!-- Factory Manager header right -->
+    <rect x="738" y="69" width="114" height="20" rx="5" fill="#1e293b"/>
+    <text x="748" y="83" fill="#a5b4fc" font-size="10.5" class="sans">Claude-Supervisor</text>
+
+    <rect x="860" y="67" width="84" height="24" rx="6" fill="#020617" stroke="#334155"/>
+    <text x="870" y="83" fill="#cbd5e1" font-size="11" class="sans">Every 15m ▾</text>
+
+    <rect x="952" y="67" width="118" height="24" rx="6" fill="#312e81" fill-opacity="0.65" stroke="#6366f1" stroke-opacity="0.5"/>
+    <text x="965" y="83" fill="#c7d2fe" font-size="11" font-weight="600" class="sans">▶ Run check now</text>
+
+    <rect x="1078" y="67" width="90" height="24" rx="6" fill="#4f46e5"/>
+    <text x="1093" y="83" fill="#ffffff" font-size="11" font-weight="600" class="sans">&gt;_ Terminal</text>
+
+    <!-- Factory Manager body (switches cleanly across the 4 phases) -->
+    <!-- Phase 1: Healthy telemetry -->
+    <g class="mgr-idle">
+      <rect x="32" y="109" width="210" height="44" rx="8" fill="#020617" stroke="#1e293b"/>
+      <text x="46" y="127" fill="#6ee7b7" font-size="11" font-weight="600" class="sans">✓ Projects &amp; Git</text>
+      <text x="46" y="143" fill="#94a3b8" font-size="10.5" class="mono">main synced · 5 branches</text>
+
+      <rect x="254" y="109" width="230" height="44" rx="8" fill="#020617" stroke="#1e293b"/>
+      <text x="268" y="127" fill="#6ee7b7" font-size="11" font-weight="600" class="sans">✓ Temporal &amp; Postgres</text>
+      <text x="268" y="143" fill="#94a3b8" font-size="10.5" class="mono">0 orphaned workflows</text>
+
+      <rect x="496" y="109" width="320" height="44" rx="8" fill="#020617" stroke="#1e293b"/>
+      <text x="510" y="127" fill="#a5b4fc" font-size="11" font-weight="600" class="sans">Hybrid Watch (0-token hash skip)</text>
+      <text x="510" y="143" fill="#94a3b8" font-size="10.5" class="sans">Auto-audits on interval &amp; whenever a Ticket enters Done</text>
+
+      <rect x="828" y="109" width="340" height="44" rx="8" fill="#020617" stroke="#1e293b"/>
+      <text x="842" y="127" fill="#cbd5e1" font-size="11" font-weight="600" class="sans">Active Skills Enforced</text>
+      <text x="842" y="143" fill="#94a3b8" font-size="10.5" class="mono">Design: grilling · Implement: tdd · Test: Laya</text>
+    </g>
+
+    <!-- Phase 2: Live Audit Sweep -->
+    <g class="mgr-audit">
+      <rect x="32" y="112" width="1136" height="38" rx="8" fill="#020617" stroke="#4f46e5" stroke-opacity="0.7"/>
+      <rect x="34" y="114" width="200" height="34" rx="6" fill="#6366f1" fill-opacity="0.16" class="scan-sweep"/>
+      <text x="50" y="135" fill="#c7d2fe" font-size="11.5" class="mono">▸ Collect snapshot: 6 active tickets · 7 local sofa/* branches · 4 Temporal workflows · checking duplicates &amp; merged refs...</text>
+    </g>
+
+    <!-- Phase 3: 2 Actionable Proposals (Non-destructive, waiting Approve) -->
+    <g class="mgr-proposals">
+      <!-- Proposal 1 -->
+      <rect x="32" y="106" width="562" height="50" rx="8" fill="#020617" stroke="#f43f5e" stroke-opacity="0.5"/>
+      <rect x="42" y="114" width="92" height="16" rx="4" fill="#881337" fill-opacity="0.65"/>
+      <text x="48" y="125" fill="#fda4af" font-size="9.5" font-weight="700" class="sans">ARCHIVE TICKET</text>
+      <text x="142" y="126" fill="#f8fafc" font-size="11.5" font-weight="600" class="sans">Archive duplicate: Fix web/dist embed</text>
+      <text x="42" y="146" fill="#94a3b8" font-size="10.5" class="mono">Already merged in main · delete branch sofa/4d8a-web-dist</text>
+      <g class="approve-btn">
+        <rect x="448" y="117" width="70" height="26" rx="6" fill="#059669"/>
+        <text x="459" y="134" fill="#ffffff" font-size="11" font-weight="600" class="sans">✓ Approve</text>
+      </g>
+      <rect x="524" y="117" width="60" height="26" rx="6" fill="#0f172a" stroke="#334155"/>
+      <text x="535" y="134" fill="#cbd5e1" font-size="10.5" class="sans">Dismiss</text>
+
+      <!-- Proposal 2 -->
+      <rect x="606" y="106" width="562" height="50" rx="8" fill="#020617" stroke="#38bdf8" stroke-opacity="0.5"/>
+      <rect x="616" y="114" width="96" height="16" rx="4" fill="#0c4a6e" fill-opacity="0.7"/>
+      <text x="622" y="125" fill="#7dd3fc" font-size="9.5" font-weight="700" class="sans">ORPHAN CLEANUP</text>
+      <text x="720" y="126" fill="#f8fafc" font-size="11.5" font-weight="600" class="sans">Clean merged branch + dangling workflow</text>
+      <text x="616" y="146" fill="#94a3b8" font-size="10.5" class="mono">sofa/9071-old-fix (merged) · workflow ticket-9071</text>
+      <g class="approve-btn">
+        <rect x="1022" y="117" width="70" height="26" rx="6" fill="#059669"/>
+        <text x="1033" y="134" fill="#ffffff" font-size="11" font-weight="600" class="sans">✓ Approve</text>
+      </g>
+      <rect x="1098" y="117" width="60" height="26" rx="6" fill="#0f172a" stroke="#334155"/>
+      <text x="1109" y="134" fill="#cbd5e1" font-size="10.5" class="sans">Dismiss</text>
+    </g>
+
+    <!-- Phase 4: Approved & Cleaned Confirmation -->
+    <g class="mgr-clean">
+      <rect x="32" y="111" width="1136" height="40" rx="8" fill="#022c22" fill-opacity="0.7" stroke="#10b981" stroke-opacity="0.6"/>
+      <text x="50" y="135" fill="#a7f3d0" font-size="12" font-weight="600" class="sans">✓ Approved 2 proposals atomically — 1 duplicate Ticket archived, 2 local Git branches deleted, 1 orphaned Temporal workflow terminated. Board consistent.</text>
+    </g>
+
+    <!-- ==================== 6 PIPELINE COLUMNS ==================== -->
+    <!-- Col 0: Draft (x=18, w=186) -->
+    <rect x="18" y="178" width="186" height="366" rx="11" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+    <text x="30" y="200" fill="#f1f5f9" font-size="13" font-weight="700" class="sans">Draft</text>
+    <text x="30" y="218" fill="#64748b" font-size="10.5" class="sans">Manual staging</text>
+    <line x1="26" y1="232" x2="196" y2="232" stroke="#1e293b"/>
+
+    <!-- Col 1: Design (x=213, w=186) -->
+    <rect x="213" y="178" width="186" height="366" rx="11" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+    <text x="225" y="200" fill="#f1f5f9" font-size="13" font-weight="700" class="sans">Design</text>
+    <text x="225" y="218" fill="#a5b4fc" font-size="10.5" class="sans">Claude-Architect</text>
+    <rect x="326" y="206" width="60" height="16" rx="4" fill="#312e81" fill-opacity="0.7"/>
+    <text x="335" y="217" fill="#c7d2fe" font-size="9.5" class="mono">grilling</text>
+    <line x1="221" y1="232" x2="391" y2="232" stroke="#1e293b"/>
+
+    <!-- Col 2: Implement (x=408, w=186) -->
+    <rect x="408" y="178" width="186" height="366" rx="11" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+    <text x="420" y="200" fill="#f1f5f9" font-size="13" font-weight="700" class="sans">Implement</text>
+    <text x="420" y="218" fill="#a5b4fc" font-size="10.5" class="sans">Codex-Dev</text>
+    <rect x="546" y="206" width="36" height="16" rx="4" fill="#312e81" fill-opacity="0.7"/>
+    <text x="554" y="217" fill="#c7d2fe" font-size="9.5" class="mono">tdd</text>
+    <line x1="416" y1="232" x2="586" y2="232" stroke="#1e293b"/>
+
+    <!-- Col 3: Test (x=603, w=186) -->
+    <rect x="603" y="178" width="186" height="366" rx="11" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+    <text x="615" y="200" fill="#f1f5f9" font-size="13" font-weight="700" class="sans">Test</text>
+    <text x="615" y="218" fill="#a5b4fc" font-size="10.5" class="sans">Claude-QA</text>
+    <rect x="716" y="206" width="64" height="16" rx="4" fill="#064e3b" fill-opacity="0.7"/>
+    <text x="723" y="217" fill="#6ee7b7" font-size="9.5" class="mono">Laya Gate</text>
+    <line x1="611" y1="232" x2="781" y2="232" stroke="#1e293b"/>
+
+    <!-- Col 4: Deploy (x=798, w=186) -->
+    <rect x="798" y="178" width="186" height="366" rx="11" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+    <text x="810" y="200" fill="#f1f5f9" font-size="13" font-weight="700" class="sans">Deploy</text>
+    <text x="810" y="218" fill="#a5b4fc" font-size="10.5" class="sans">Ops-Deploy</text>
+    <rect x="910" y="206" width="64" height="16" rx="4" fill="#1e293b"/>
+    <text x="918" y="217" fill="#cbd5e1" font-size="9.5" class="mono">SSH Host</text>
+    <line x1="806" y1="232" x2="976" y2="232" stroke="#1e293b"/>
+
+    <!-- Col 5: Done (x=993, w=186) -->
+    <rect x="993" y="178" width="186" height="366" rx="11" fill="#0f172a" fill-opacity="0.72" stroke="#1e293b"/>
+    <text x="1005" y="200" fill="#f1f5f9" font-size="13" font-weight="700" class="sans">Done</text>
+    <text x="1005" y="218" fill="#6ee7b7" font-size="10.5" class="sans">Final Report + Audit</text>
+    <line x1="1001" y1="232" x2="1171" y2="232" stroke="#1e293b"/>
+
+    <!-- ==================== STATIC BACKGROUND TICKETS ==================== -->
+    <!-- Static ticket in Test (slot 2) -->
+    <g transform="translate(611, 366)">
+      <rect width="170" height="104" rx="9" fill="#0f172a" stroke="#1e293b"/>
+      <text x="10" y="22" fill="#e2e8f0" font-size="11.5" font-weight="600" class="sans">API rate limiting</text>
+      <rect x="122" y="10" width="38" height="15" rx="4" fill="#78350f" fill-opacity="0.55" stroke="#f59e0b" stroke-opacity="0.45"/>
+      <text x="130" y="21" fill="#fcd34d" font-size="9" font-weight="600" class="sans">MED</text>
+      <rect x="10" y="30" width="60" height="16" rx="4" fill="#312e81" fill-opacity="0.45"/>
+      <text x="16" y="41" fill="#a5b4fc" font-size="9.5" class="sans">SoFa App</text>
+      <rect x="10" y="53" width="58" height="16" rx="4" fill="#064e3b" fill-opacity="0.55"/>
+      <text x="15" y="64" fill="#6ee7b7" font-size="9.5" class="mono">Code 94%</text>
+      <rect x="74" y="53" width="58" height="16" rx="4" fill="#164e63" fill-opacity="0.6"/>
+      <text x="79" y="64" fill="#67e8f9" font-size="9.5" class="mono">Func 6/6</text>
+      <rect x="10" y="79" width="42" height="16" rx="4" fill="#064e3b" fill-opacity="0.5"/>
+      <text x="16" y="90" fill="#6ee7b7" font-size="9.5" class="mono">ready</text>
+      <text x="120" y="90" fill="#64748b" font-size="9.5" class="mono">&gt;_ Term</text>
+    </g>
+
+    <!-- Static ticket in Done (slot 2) -->
+    <g transform="translate(1001, 366)">
+      <rect width="170" height="104" rx="9" fill="#0f172a" stroke="#1e293b"/>
+      <text x="10" y="22" fill="#e2e8f0" font-size="11.5" font-weight="600" class="sans">Dark / Light theme</text>
+      <rect x="122" y="10" width="38" height="15" rx="4" fill="#78350f" fill-opacity="0.55" stroke="#f59e0b" stroke-opacity="0.45"/>
+      <text x="130" y="21" fill="#fcd34d" font-size="9" font-weight="600" class="sans">MED</text>
+      <rect x="10" y="30" width="60" height="16" rx="4" fill="#312e81" fill-opacity="0.45"/>
+      <text x="16" y="41" fill="#a5b4fc" font-size="9.5" class="sans">SoFa App</text>
+      <rect x="10" y="53" width="46" height="16" rx="4" fill="#1e1b4b" fill-opacity="0.8"/>
+      <text x="16" y="64" fill="#a5b4fc" font-size="9.5" class="mono">PR #38</text>
+      <rect x="62" y="53" width="68" height="16" rx="4" fill="#064e3b" fill-opacity="0.5"/>
+      <text x="67" y="64" fill="#6ee7b7" font-size="9.5" class="mono">merged ✓</text>
+      <rect x="10" y="79" width="42" height="16" rx="4" fill="#064e3b" fill-opacity="0.5"/>
+      <text x="16" y="90" fill="#6ee7b7" font-size="9.5" class="mono">ready</text>
+      <text x="120" y="90" fill="#64748b" font-size="9.5" class="mono">&gt;_ Term</text>
+    </g>
+
+    <!-- ==================== ANIMATED TICKET C (Duplicate -> Tagged -> Archived) ==================== -->
+    <g class="ticket-c">
+      <rect width="170" height="106" rx="9" fill="#0f172a" stroke="#334155"/>
+      <rect width="170" height="106" rx="9" fill="none" stroke="#f43f5e" stroke-width="1.4" class="ticket-c-tags"/>
+      <text x="10" y="22" fill="#e2e8f0" font-size="11.5" font-weight="600" class="sans">Fix web/dist embed</text>
+      <rect x="128" y="10" width="32" height="15" rx="4" fill="#0c4a6e" fill-opacity="0.6" stroke="#38bdf8" stroke-opacity="0.45"/>
+      <text x="134" y="21" fill="#7dd3fc" font-size="9" font-weight="600" class="sans">LOW</text>
+      <rect x="10" y="30" width="60" height="16" rx="4" fill="#312e81" fill-opacity="0.45"/>
+      <text x="16" y="41" fill="#a5b4fc" font-size="9.5" class="sans">SoFa App</text>
+      <text x="10" y="60" fill="#64748b" font-size="9.5" class="mono">sofa/4d8a-web-dist</text>
+
+      <!-- Tags applied live by Factory Manager -->
+      <g class="ticket-c-tags">
+        <rect x="10" y="67" width="68" height="16" rx="4" fill="#78350f" fill-opacity="0.65" stroke="#f59e0b" stroke-opacity="0.6"/>
+        <text x="14" y="78" fill="#fcd34d" font-size="9" font-weight="600" class="sans">Needs review</text>
+        <rect x="10" y="86" width="112" height="15" rx="4" fill="#881337" fill-opacity="0.7" stroke="#f43f5e" stroke-opacity="0.65"/>
+        <text x="15" y="96.5" fill="#fda4af" font-size="9" font-weight="600" class="sans">manager cancellation</text>
+      </g>
+    </g>
+
+    <!-- ==================== ANIMATED TICKET B (Draft -> Design [grilling] -> Implement) ==================== -->
+    <g class="ticket-b" filter="url(#card-shadow)">
+      <rect width="170" height="104" rx="9" fill="#0f172a" stroke="#475569"/>
+      <text x="10" y="22" fill="#ffffff" font-size="11.5" font-weight="600" class="sans">OAuth SSO login</text>
+      <rect x="122" y="10" width="38" height="15" rx="4" fill="#881337" fill-opacity="0.6" stroke="#f43f5e" stroke-opacity="0.5"/>
+      <text x="129" y="21" fill="#fda4af" font-size="9" font-weight="600" class="sans">HIGH</text>
+      <rect x="10" y="30" width="60" height="16" rx="4" fill="#312e81" fill-opacity="0.45"/>
+      <text x="16" y="41" fill="#a5b4fc" font-size="9.5" class="sans">SoFa App</text>
+      <rect x="76" y="30" width="44" height="16" rx="4" fill="#1e293b"/>
+      <text x="83" y="41" fill="#cbd5e1" font-size="9.5" class="sans">auth</text>
+      <text x="10" y="61" fill="#94a3b8" font-size="9.5" class="mono">skill: grilling</text>
+      <g class="b-wait">
+        <rect x="10" y="77" width="84" height="17" rx="4" fill="#78350f" fill-opacity="0.65"/>
+        <text x="15" y="89" fill="#fcd34d" font-size="9.5" class="mono">waiting_input</text>
+      </g>
+      <g class="b-run">
+        <rect x="10" y="77" width="56" height="17" rx="4" fill="#312e81" fill-opacity="0.8"/>
+        <text x="16" y="89" fill="#a5b4fc" font-size="9.5" class="mono">running</text>
+      </g>
+      <text x="120" y="89" fill="#818cf8" font-size="9.5" class="mono">&gt;_ Term</text>
+    </g>
+
+    <!-- ==================== ANIMATED TICKET A (Implement -> Test -> Deploy -> Done) ==================== -->
+    <g class="ticket-a" filter="url(#card-shadow)">
+      <rect width="170" height="106" rx="9" fill="#111c33" stroke="#6366f1" stroke-width="1.3" filter="url(#glow-indigo)"/>
+      <text x="10" y="22" fill="#ffffff" font-size="11.5" font-weight="700" class="sans">Factory Manager</text>
+      <rect x="122" y="10" width="38" height="15" rx="4" fill="#881337" fill-opacity="0.65" stroke="#f43f5e" stroke-opacity="0.55"/>
+      <text x="129" y="21" fill="#fda4af" font-size="9" font-weight="600" class="sans">HIGH</text>
+      <rect x="10" y="30" width="60" height="16" rx="4" fill="#312e81" fill-opacity="0.6"/>
+      <text x="16" y="41" fill="#c7d2fe" font-size="9.5" class="sans">SoFa App</text>
+      <rect x="76" y="30" width="52" height="16" rx="4" fill="#1e293b"/>
+      <text x="82" y="41" fill="#cbd5e1" font-size="9.5" class="mono">PR #42</text>
+
+      <!-- Coverage metrics appear upon reaching Test -->
+      <g class="a-metrics">
+        <rect x="10" y="53" width="58" height="16" rx="4" fill="#064e3b" fill-opacity="0.65"/>
+        <text x="15" y="64" fill="#6ee7b7" font-size="9.5" class="mono">Code 89%</text>
+        <rect x="74" y="53" width="58" height="16" rx="4" fill="#164e63" fill-opacity="0.65"/>
+        <text x="79" y="64" fill="#67e8f9" font-size="9.5" class="mono">Func 8/8</text>
+      </g>
+
+      <g class="a-running">
+        <rect x="10" y="79" width="58" height="17" rx="4" fill="#312e81" fill-opacity="0.85"/>
+        <circle cx="18" cy="87.5" r="2.5" fill="#818cf8" class="pulse"/>
+        <text x="25" y="91" fill="#c7d2fe" font-size="9.5" class="mono">running</text>
+      </g>
+      <g class="a-ready">
+        <rect x="10" y="79" width="44" height="17" rx="4" fill="#064e3b" fill-opacity="0.7"/>
+        <text x="17" y="91" fill="#6ee7b7" font-size="9.5" class="mono">ready</text>
+      </g>
+      <text x="120" y="91" fill="#a5b4fc" font-size="9.5" class="mono">&gt;_ Term</text>
+    </g>
+
+    <!-- Laya Transition Gate Callout Pill -->
+    <g class="gate-pill" transform="translate(706, 206)">
+      <rect x="0" y="0" width="176" height="24" rx="12" fill="#064e3b" stroke="#10b981"/>
+      <text x="12" y="16" fill="#a7f3d0" font-size="10.5" font-weight="600" class="mono">Laya Gate: advance 96% →</text>
+    </g>
+
+    <!-- ==================== BOTTOM INTERACTIVE PTY TERMINAL DRAWER ==================== -->
+    <rect x="0" y="556" width="1200" height="164" fill="#020617"/>
+    <line x1="0" y1="556" x2="1200" y2="556" stroke="#1e293b" stroke-width="1"/>
+    <rect x="572" y="559" width="56" height="3" rx="1.5" fill="#334155"/>
+
+    <!-- Terminal drawer header -->
+    <rect x="0" y="564" width="1200" height="30" fill="#0f172a" fill-opacity="0.85"/>
+    <line x1="0" y1="594" x2="1200" y2="594" stroke="#1e293b" stroke-width="1"/>
+    <text x="20" y="583" fill="#ffffff" font-size="12" font-weight="600" class="sans">Interactive PTY · Factory Manager</text>
+    <rect x="228" y="571" width="70" height="16" rx="4" fill="#1e293b"/>
+    <text x="235" y="582" fill="#cbd5e1" font-size="9.5" class="mono">SUPERVISOR</text>
+    <rect x="308" y="570" width="38" height="18" rx="4" fill="#4f46e5"/>
+    <text x="317" y="582" fill="#ffffff" font-size="10" font-weight="600" class="sans">PTY</text>
+    <rect x="352" y="570" width="96" height="18" rx="4" fill="#1e293b"/>
+    <text x="360" y="582" fill="#cbd5e1" font-size="10" class="mono">audit-report.md</text>
+
+    <text x="1032" y="583" fill="#94a3b8" font-size="10.5" class="mono">xterm.js · live WS</text>
+
+    <!-- Synchronized live terminal log output -->
+    <g font-size="11.5" class="mono">
+      <text x="20" y="613" fill="#94a3b8" class="t-line-1">
+        <tspan fill="#818cf8">[design/grilling]</tspan> OAuth SSO login → Round 1: Q1 — OIDC provider vs GitHub OAuth? <tspan fill="#fcd34d">(waiting_input)</tspan>
+      </text>
+      <text x="20" y="630" fill="#94a3b8" class="t-line-2">
+        <tspan fill="#34d399">[test/laya-gate]</tspan> Factory Manager → 52/52 tests passed · Code 89% · Func 8/8 · <tspan fill="#6ee7b7">advance (96%) → Deploy → Done</tspan>
+      </text>
+      <text x="20" y="647" fill="#94a3b8" class="t-line-3">
+        <tspan fill="#a5b4fc">[factory-manager]</tspan> Trigger=done → collected Postgres (6 tickets), Git (7 sofa/* branches), Temporal (4 workflows)
+      </text>
+      <text x="20" y="664" fill="#94a3b8" class="t-line-4">
+        <tspan fill="#fb7185">[factory-manager]</tspan> Proposed: archive duplicate "Fix web/dist embed" (tags: <tspan fill="#fcd34d">Needs review</tspan>, <tspan fill="#fda4af">manager cancellation</tspan>) + clean sofa/9071
+      </text>
+      <text x="20" y="681" fill="#6ee7b7" class="t-line-5">
+        [sofa] Human approved 2 proposals → archived ticket, deleted 2 merged branches, terminated 1 orphan workflow · Board consistent ✓
+      </text>
+    </g>
+
+    <!-- Terminal input bar -->
+    <line x1="0" y1="690" x2="1200" y2="690" stroke="#1e293b" stroke-width="1"/>
+    <rect x="18" y="695" width="1084" height="20" rx="5" fill="#0f172a" stroke="#334155"/>
+    <text x="28" y="709" fill="#64748b" font-size="10.5" class="mono">&gt; Ask Factory Manager or answer agent question...</text>
+    <rect x="352" y="699" width="6" height="12" fill="#818cf8" class="cursor-blink"/>
+    <rect x="1110" y="695" width="72" height="20" rx="5" fill="#4f46e5"/>
+    <text x="1132" y="709" fill="#ffffff" font-size="10.5" font-weight="600" class="sans">Send</text>
+  </g>
+</svg>

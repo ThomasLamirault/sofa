@@ -1,6 +1,6 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type {
   AgentProfile,
@@ -12,6 +12,7 @@ import type {
   CreateTicketInput,
   DeployTarget,
   DeployTargetInput,
+  ExecutionStatus,
   Skill,
   SkillLibrary,
   SofaAPI,
@@ -21,6 +22,7 @@ import type {
   Ticket,
   UpdateAgentProfileInput,
   UpdateColumnInput,
+  UpdateDeployTargetInput,
   UpdateTicketInput,
   VaultStatus,
 } from "./types";
@@ -252,6 +254,12 @@ function makeInMemoryAPI(
       const dt: DeployTarget = { ...input, id: `dt-${targets.length + 1}` };
       targets.push(dt);
       return dt;
+    },
+    async updateDeployTarget(id: string, input: UpdateDeployTargetInput): Promise<DeployTarget> {
+      const target = targets.find((t) => t.id === id);
+      if (!target) throw new Error("not found");
+      Object.assign(target, input);
+      return { ...target };
     },
     async deleteDeployTarget(id: string): Promise<void> {
       const idx = targets.findIndex((t) => t.id === id);
@@ -598,7 +606,8 @@ describe("SoFa Kanban Board", () => {
 
     // Trigger Rerun
     await user.click(within(termDrawer).getByRole("button", { name: /rerun/i }));
-    expect(await within(designCol).findByText(/running/i)).toBeInTheDocument();
+    expect(await within(designCol).findByText(/^running$/i)).toBeInTheDocument();
+    expect(within(designCol).getByText("1 running")).toBeInTheDocument();
   });
 
   it("displays coverage badges and Draft PR link, assigns Deploy Target, and shows artifacts in Details and Archive", async () => {
@@ -755,6 +764,148 @@ describe("SoFa Kanban Board", () => {
     expect(within(draftCol).getByText("SoFa App")).toBeInTheDocument();
   });
 
+  it("edits a Deploy Target, preserves extra config, and resets the form after saving", async () => {
+    const user = userEvent.setup();
+    const target: DeployTarget = {
+      id: "dt-prod",
+      name: "prod-lightsail",
+      target_type: "lightsail",
+      config: { host: "203.0.113.10", user: "ubuntu", region: "eu-west-3" },
+      instructions: "Deploy via compose",
+      require_confirmation: true,
+      allowed_secrets: ["prod-key"],
+      default_repository: "https://example.com/old.git",
+    };
+    const { api } = makeInMemoryAPI([], { deployTargets: [target] });
+    await api.putSecret("prod-key", "test-secret");
+    const createSpy = vi.spyOn(api, "createDeployTarget");
+    const updateSpy = vi.spyOn(api, "updateDeployTarget");
+
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    const settings = await screen.findByRole("region", { name: /settings/i });
+    await user.click(within(settings).getByRole("tab", { name: /deploy targets/i }));
+    await user.click(within(settings).getByRole("button", { name: "Edit deploy target prod-lightsail" }));
+
+    expect(within(settings).getByRole("heading", { name: "Edit Deploy Target" })).toBeInTheDocument();
+    expect(within(settings).getByLabelText("Target Name")).toHaveValue("prod-lightsail");
+    expect(within(settings).getByLabelText("Target Type")).toHaveValue("lightsail");
+    expect(within(settings).getByLabelText("Host")).toHaveValue("203.0.113.10");
+    expect(within(settings).getByLabelText("User")).toHaveValue("ubuntu");
+    expect(within(settings).getByLabelText("Default Repository")).toHaveValue("https://example.com/old.git");
+    expect(within(settings).getByLabelText("Build & Deploy Instructions")).toHaveValue("Deploy via compose");
+    expect(within(settings).getByLabelText(/require human confirmation/i)).toBeChecked();
+    expect(within(settings).getByRole("checkbox", { name: "prod-key" })).toBeChecked();
+
+    await user.clear(within(settings).getByLabelText("Target Name"));
+    await user.type(within(settings).getByLabelText("Target Name"), "prod-updated");
+    await user.clear(within(settings).getByLabelText("Host"));
+    await user.type(within(settings).getByLabelText("Host"), "192.0.2.20");
+    await user.click(within(settings).getByRole("button", { name: "Update Target" }));
+
+    expect(updateSpy).toHaveBeenCalledWith("dt-prod", expect.objectContaining({
+      name: "prod-updated",
+      config: { host: "192.0.2.20", user: "ubuntu", region: "eu-west-3" },
+      allowed_secrets: ["prod-key"],
+    }));
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(await within(settings).findByText("prod-updated")).toBeInTheDocument();
+    expect(within(settings).getByRole("heading", { name: "New Deploy Target" })).toBeInTheDocument();
+    expect(within(settings).getByLabelText("Target Name")).toHaveValue("");
+  });
+
+  it("cancels Deploy Target editing without calling the API", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI([], {
+      deployTargets: [{
+        id: "dt-prod",
+        name: "prod-lightsail",
+        target_type: "lightsail",
+        config: { host: "203.0.113.10" },
+        instructions: "Deploy via compose",
+        require_confirmation: true,
+        allowed_secrets: [],
+        default_repository: "",
+      }],
+    });
+    const createSpy = vi.spyOn(api, "createDeployTarget");
+    const updateSpy = vi.spyOn(api, "updateDeployTarget");
+
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    const settings = await screen.findByRole("region", { name: /settings/i });
+    await user.click(within(settings).getByRole("tab", { name: /deploy targets/i }));
+    await user.click(within(settings).getByRole("button", { name: "Edit deploy target prod-lightsail" }));
+    await user.clear(within(settings).getByLabelText("Target Name"));
+    await user.type(within(settings).getByLabelText("Target Name"), "discard this");
+    await user.click(within(settings).getByRole("button", { name: "Cancel" }));
+
+    expect(createSpy).not.toHaveBeenCalled();
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(within(settings).getByRole("heading", { name: "New Deploy Target" })).toBeInTheDocument();
+    expect(within(settings).getByLabelText("Target Name")).toHaveValue("");
+  });
+
+  it("keeps Deploy Target edits in place when update fails", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI([], {
+      deployTargets: [{
+        id: "dt-prod",
+        name: "prod-lightsail",
+        target_type: "lightsail",
+        config: { host: "203.0.113.10" },
+        instructions: "Deploy via compose",
+        require_confirmation: true,
+        allowed_secrets: [],
+        default_repository: "",
+      }],
+    });
+    vi.spyOn(api, "updateDeployTarget").mockRejectedValue(new Error("Update failed"));
+
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    const settings = await screen.findByRole("region", { name: /settings/i });
+    await user.click(within(settings).getByRole("tab", { name: /deploy targets/i }));
+    await user.click(within(settings).getByRole("button", { name: "Edit deploy target prod-lightsail" }));
+    await user.clear(within(settings).getByLabelText("Target Name"));
+    await user.type(within(settings).getByLabelText("Target Name"), "edited name");
+    await user.click(within(settings).getByRole("button", { name: "Update Target" }));
+
+    expect(await within(settings).findByText("Update failed")).toBeInTheDocument();
+    expect(within(settings).getByRole("heading", { name: "Edit Deploy Target" })).toBeInTheDocument();
+    expect(within(settings).getByLabelText("Target Name")).toHaveValue("edited name");
+  });
+
+  it("still deletes a Deploy Target from its row action", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI([], {
+      deployTargets: [{
+        id: "dt-prod",
+        name: "prod-lightsail",
+        target_type: "lightsail",
+        config: { host: "203.0.113.10" },
+        instructions: "Deploy via compose",
+        require_confirmation: true,
+        allowed_secrets: [],
+        default_repository: "",
+      }],
+    });
+    const deleteSpy = vi.spyOn(api, "deleteDeployTarget");
+
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^settings$/i }));
+    const settings = await screen.findByRole("region", { name: /settings/i });
+    await user.click(within(settings).getByRole("tab", { name: /deploy targets/i }));
+    await user.click(within(settings).getByRole("button", { name: "Delete deploy target prod-lightsail" }));
+
+    expect(deleteSpy).toHaveBeenCalledWith("dt-prod");
+    await waitFor(() => expect(within(settings).queryByText("prod-lightsail")).not.toBeInTheDocument());
+  });
+
   it("assigns and updates a Deploy Target on an Agent Profile in Settings", async () => {
     const user = userEvent.setup();
     const { api } = makeInMemoryAPI([], {
@@ -795,5 +946,65 @@ describe("SoFa Kanban Board", () => {
 
     expect(await within(settings).findByText("Copilot Deployer")).toBeInTheDocument();
     expect(within(settings).queryByText(/deploy:\s*prod-lightsail/i)).not.toBeInTheDocument();
+  });
+
+  it("renders a bottom-right Scroll to top button that smoothly scrolls to top", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI();
+    const scrollTo = vi.fn();
+    const origScrollTo = window.scrollTo;
+    window.scrollTo = scrollTo;
+    try {
+      render(<App api={api} />);
+      await screen.findByRole("region", { name: "Draft" });
+
+      const btn = screen.getByRole("button", { name: /scroll to top/i });
+      expect(btn).toBeInTheDocument();
+      await user.click(btn);
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    } finally {
+      window.scrollTo = origScrollTo;
+    }
+  });
+
+  it("displays per-status ticket counts below each column title", async () => {
+    const now = "2026-12-12T10:00:00Z";
+    const mk = (id: string, stage: Stage, colId: string, status: ExecutionStatus): Ticket => ({
+      id,
+      board_id: "board-1",
+      column_id: colId,
+      stage,
+      title: `Ticket ${id}`,
+      description: "",
+      priority: "medium",
+      tags: [],
+      repository: "",
+      execution_status: status,
+      column_entered_at: now,
+      archived_at: null,
+      created_at: now,
+      updated_at: now,
+    });
+    const { api } = makeInMemoryAPI([
+      mk("t1", "implement", "col-implement", "running"),
+      mk("t2", "implement", "col-implement", "queued"),
+      mk("t3", "implement", "col-implement", "queued"),
+      mk("t4", "implement", "col-implement", "waiting_input"),
+      mk("t5", "implement", "col-implement", "failed"),
+      mk("t6", "draft", "col-draft", "idle"),
+    ]);
+
+    render(<App api={api} />);
+    const implCol = await screen.findByRole("region", { name: "Implement" });
+    const implCounts = within(implCol).getByLabelText("Implement status counts");
+    expect(within(implCounts).getByText("1 running")).toBeInTheDocument();
+    expect(within(implCounts).getByText("1 waiting")).toBeInTheDocument();
+    expect(within(implCounts).getByText("2 queued")).toBeInTheDocument();
+    expect(within(implCounts).getByText("1 failed")).toBeInTheDocument();
+    expect(within(implCounts).queryByText(/ready/)).not.toBeInTheDocument();
+
+    const draftCol = screen.getByRole("region", { name: "Draft" });
+    const draftCounts = within(draftCol).getByLabelText("Draft status counts");
+    expect(within(draftCounts).getByText("1 idle")).toBeInTheDocument();
   });
 });
