@@ -2,6 +2,7 @@ package server_test
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -103,16 +104,10 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}()
 
 	// Wait until the first runner has actually launched, proving it owns the slot.
-	startDeadline := time.Now().Add(5 * time.Second)
-	for {
-		if _, err := os.Stat(holdStartedFile); err == nil {
-			break
-		}
-		if time.Now().After(startDeadline) {
-			t.Fatal("first ticket did not start its runner in time")
-		}
-		time.Sleep(10 * time.Millisecond)
-	}
+	waitForTestCondition(t, "first ticket runner to start", func() (bool, string) {
+		_, err := os.Stat(holdStartedFile)
+		return err == nil, fmt.Sprintf("stat %s: %v", holdStartedFile, err)
+	})
 
 	// Use a direct heartbeat callback to assert the periodic queued heartbeat. The
 	// Temporal test environment batches heartbeats and can flush after activity

@@ -3,13 +3,13 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
@@ -81,7 +81,9 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if code != http.StatusCreated {
 		t.Fatalf("create deploy target: %d %s", code, raw)
 	}
-	var dt struct{ ID string `json:"id"` }
+	var dt struct {
+		ID string `json:"id"`
+	}
 	_ = json.Unmarshal(raw, &dt)
 
 	code, raw = doJSON(http.MethodPost, "/api/agent-profiles", map[string]any{
@@ -92,7 +94,9 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if code != http.StatusCreated {
 		t.Fatalf("create profile: %d %s", code, raw)
 	}
-	var prof struct{ ID string `json:"id"` }
+	var prof struct {
+		ID string `json:"id"`
+	}
 	_ = json.Unmarshal(raw, &prof)
 
 	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
@@ -143,24 +147,35 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		if c != http.StatusAccepted {
 			t.Fatalf("rerun %s: %d %s", stage, c, r)
 		}
-		deadline := time.Now().Add(5 * time.Second)
-		for {
+		expectedArtifacts := map[string][]string{
+			"design":    {"design.md"},
+			"implement": {"implementation.md"},
+			"test":      {"test-report.md", "test-metrics.json"},
+			"done":      {"final-report.md"},
+		}[stage]
+		waitForTestCondition(t, stage+" stage run and artifacts", func() (bool, string) {
 			_, runsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/runs", nil)
 			var runs []struct {
 				Stage  string `json:"stage"`
 				Status string `json:"status"`
 			}
-			_ = json.Unmarshal(runsRaw, &runs)
-			if len(runs) > 0 && runs[0].Stage == stage && runs[0].Status == "ready" {
-				// Allow post-wait artifact indexing goroutine a brief moment
-				time.Sleep(120 * time.Millisecond)
-				return
+			if err := json.Unmarshal(runsRaw, &runs); err != nil {
+				return false, fmt.Sprintf("could not decode runs %q: %v", runsRaw, err)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("timed out waiting for %s ready; runs=%s", stage, runsRaw)
+			if len(runs) == 0 || runs[0].Stage != stage || runs[0].Status != "ready" {
+				return false, string(runsRaw)
 			}
-			time.Sleep(40 * time.Millisecond)
-		}
+			code, artifactsRaw := doJSON(http.MethodGet, "/api/tickets/"+ticket.ID+"/artifacts", nil)
+			if code != http.StatusOK {
+				return false, fmt.Sprintf("list artifacts returned %d: %s", code, artifactsRaw)
+			}
+			for _, artifact := range expectedArtifacts {
+				if !strings.Contains(string(artifactsRaw), artifact) {
+					return false, fmt.Sprintf("runs=%s; artifacts=%s", runsRaw, artifactsRaw)
+				}
+			}
+			return true, string(artifactsRaw)
+		})
 	}
 
 	// 3. Run Design -> Implement -> Test

@@ -3,12 +3,12 @@ package server_test
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
@@ -519,17 +519,14 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("rerun deploy: %d %s", code, raw)
 	}
 
-	deadline := time.Now().Add(4 * time.Second)
-	for {
-		if b, err := os.ReadFile(envDump); err == nil && bytes.Contains(b, []byte("TARGET=staging-ssh")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5")) {
-			break
+	waitForTestCondition(t, "profile deploy target runtime injection", func() (bool, string) {
+		b, err := os.ReadFile(envDump)
+		if err != nil {
+			return false, fmt.Sprintf("environment dump not written: %v", err)
 		}
-		if time.Now().After(deadline) {
-			b, _ := os.ReadFile(envDump)
-			t.Fatalf("expected profile deploy target env and prompt injected, got:\n%s", string(b))
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
+		ready := bytes.Contains(b, []byte("TARGET=staging-ssh")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5"))
+		return ready, string(b)
+	})
 
 	// 4. Clear deploy_target_id via PATCH
 	code, raw = doJSON(http.MethodPatch, "/api/agent-profiles/"+prof.ID, map[string]any{
