@@ -3,6 +3,8 @@ import { KeyRound, Lock, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react
 import type {
   AgentProfile,
   Board,
+  DeployTarget,
+  DeployTargetType,
   Skill,
   SkillLibrary,
   SofaAPI,
@@ -20,7 +22,7 @@ interface SettingsPanelProps {
   onThemeChange?: (theme: "dark" | "light") => void;
 }
 
-type SettingsTab = "profiles" | "columns" | "manager" | "vault";
+type SettingsTab = "profiles" | "columns" | "targets" | "manager" | "vault";
 
 export function SettingsPanel({
   api,
@@ -33,6 +35,7 @@ export function SettingsPanel({
   const [error, setError] = useState<string | null>(null);
 
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
+  const [targets, setTargets] = useState<DeployTarget[]>([]);
   const [libraries, setLibraries] = useState<SkillLibrary[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [secrets, setSecrets] = useState<string[]>([]);
@@ -64,6 +67,18 @@ export function SettingsPanel({
   const [customSkillPath, setCustomSkillPath] = useState("");
   const [allowedSecrets, setAllowedSecrets] = useState<string[]>([]);
 
+  // Deploy Target form
+  const [editingTargetId, setEditingTargetId] = useState<string | null>(null);
+  const [targetName, setTargetName] = useState("");
+  const [targetType, setTargetType] = useState<DeployTargetType>("ssh");
+  const [targetHost, setTargetHost] = useState("");
+  const [targetUser, setTargetUser] = useState("");
+  const [targetConfig, setTargetConfig] = useState("{}");
+  const [targetInstructions, setTargetInstructions] = useState("");
+  const [targetConfirm, setTargetConfirm] = useState(true);
+  const [targetDefaultRepository, setTargetDefaultRepository] = useState("");
+  const [targetSecrets, setTargetSecrets] = useState<string[]>([]);
+
   // Factory Manager config form
   const [mgrEnabled, setMgrEnabled] = useState(false);
   const [mgrProfileId, setMgrProfileId] = useState("");
@@ -74,12 +89,14 @@ export function SettingsPanel({
 
   const loadAll = useCallback(async () => {
     try {
-      const [profs, libs, sks] = await Promise.all([
+      const [profs, dts, libs, sks] = await Promise.all([
         api.listAgentProfiles(),
+        api.listDeployTargets(),
         api.listSkillLibraries(),
         api.listSkills(),
       ]);
       setProfiles(profs);
+      setTargets(dts);
       setLibraries(libs);
       setSkills(sks);
       if (api.getFactoryManager) {
@@ -252,6 +269,86 @@ export function SettingsPanel({
     }
   };
 
+  const resetTargetForm = () => {
+    setEditingTargetId(null);
+    setTargetName("");
+    setTargetType("ssh");
+    setTargetHost("");
+    setTargetUser("");
+    setTargetConfig("{}");
+    setTargetInstructions("");
+    setTargetConfirm(true);
+    setTargetDefaultRepository("");
+    setTargetSecrets([]);
+  };
+
+  const startEditTarget = (target: DeployTarget) => {
+    setEditingTargetId(target.id);
+    setTargetName(target.name);
+    setTargetType(target.target_type);
+    const config = { ...(target.config ?? {}) };
+    setTargetHost(String(config.host ?? ""));
+    setTargetUser(String(config.user ?? ""));
+    delete config.host;
+    delete config.user;
+    setTargetConfig(JSON.stringify(config, null, 2));
+    setTargetInstructions(target.instructions ?? "");
+    setTargetConfirm(target.require_confirmation);
+    setTargetDefaultRepository(target.default_repository ?? "");
+    setTargetSecrets([...target.allowed_secrets]);
+    setError(null);
+  };
+
+  const handleSaveTarget = async (e: React.FormEvent) => {
+    e.preventDefault();
+    let config: Record<string, unknown>;
+    try {
+      const parsed: unknown = JSON.parse(targetConfig);
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+        throw new Error("Target configuration must be a JSON object");
+      }
+      config = parsed as Record<string, unknown>;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Target configuration must be valid JSON");
+      return;
+    }
+
+    const input = {
+      name: targetName,
+      target_type: targetType,
+      config: {
+        ...config,
+        ...(targetHost.trim() ? { host: targetHost.trim() } : {}),
+        ...(targetUser.trim() ? { user: targetUser.trim() } : {}),
+      },
+      instructions: targetInstructions,
+      require_confirmation: targetConfirm,
+      allowed_secrets: targetSecrets,
+      default_repository: targetDefaultRepository,
+    };
+    try {
+      if (editingTargetId) {
+        await api.updateDeployTarget(editingTargetId, input);
+      } else {
+        await api.createDeployTarget(input);
+      }
+      resetTargetForm();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to save deploy target");
+    }
+  };
+
+  const handleDeleteTarget = async (id: string) => {
+    try {
+      await api.deleteDeployTarget(id);
+      if (editingTargetId === id) resetTargetForm();
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to delete deploy target");
+    }
+  };
+
   const handleSaveManagerConfig = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!api.updateFactoryManagerConfig) return;
@@ -275,6 +372,7 @@ export function SettingsPanel({
   const tabs: { key: SettingsTab; label: string }[] = [
     { key: "profiles", label: "Agent Profiles" },
     { key: "columns", label: "Columns" },
+    { key: "targets", label: "Deploy Targets" },
     { key: "manager", label: "Factory Manager" },
     { key: "vault", label: "Vault" },
   ];
@@ -790,6 +888,190 @@ export function SettingsPanel({
               />
             </div>
           ))}
+        </div>
+      )}
+
+      {tab === "targets" && (
+        <div className="space-y-6">
+          <form
+            onSubmit={(e) => void handleSaveTarget(e)}
+            className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="text-sm font-semibold text-white">
+                {editingTargetId ? "Edit Deploy Target" : "New Deploy Target"}
+              </h2>
+              {editingTargetId && (
+                <button
+                  type="button"
+                  onClick={resetTargetForm}
+                  className="text-xs text-slate-400 hover:text-white"
+                >
+                  Cancel edit
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label htmlFor="dt-name" className="block text-xs text-slate-300">Target Name</label>
+                <input
+                  id="dt-name"
+                  required
+                  value={targetName}
+                  onChange={(e) => setTargetName(e.target.value)}
+                  placeholder="prod-lightsail"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="dt-type" className="block text-xs text-slate-300">Target Type</label>
+                <select
+                  id="dt-type"
+                  value={targetType}
+                  onChange={(e) => setTargetType(e.target.value as DeployTargetType)}
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                >
+                  <option value="ssh">SSH VM</option>
+                  <option value="lightsail">AWS Lightsail</option>
+                  <option value="docker-host">Docker Host</option>
+                  <option value="custom">Custom</option>
+                </select>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div>
+                <label htmlFor="dt-host" className="block text-xs text-slate-300">Host</label>
+                <input
+                  id="dt-host"
+                  value={targetHost}
+                  onChange={(e) => setTargetHost(e.target.value)}
+                  placeholder="10.0.0.5"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+              <div>
+                <label htmlFor="dt-user" className="block text-xs text-slate-300">User</label>
+                <input
+                  id="dt-user"
+                  value={targetUser}
+                  onChange={(e) => setTargetUser(e.target.value)}
+                  placeholder="ubuntu"
+                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                />
+              </div>
+            </div>
+            <div>
+              <label htmlFor="dt-config" className="block text-xs text-slate-300">
+                Additional Target Configuration (JSON)
+              </label>
+              <textarea
+                id="dt-config"
+                required
+                rows={3}
+                value={targetConfig}
+                onChange={(e) => setTargetConfig(e.target.value)}
+                placeholder={'{ "region": "eu-west-3" }'}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="dt-default-repo" className="block text-xs text-slate-300">
+                Default Repository
+              </label>
+              <input
+                id="dt-default-repo"
+                value={targetDefaultRepository}
+                onChange={(e) => setTargetDefaultRepository(e.target.value)}
+                placeholder="https://github.com/owner/repository"
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              />
+            </div>
+            <div>
+              <label htmlFor="dt-instructions" className="block text-xs text-slate-300">
+                Build &amp; Deploy Instructions
+              </label>
+              <textarea
+                id="dt-instructions"
+                rows={2}
+                value={targetInstructions}
+                onChange={(e) => setTargetInstructions(e.target.value)}
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              />
+            </div>
+            {secrets.length > 0 && (
+              <div>
+                <span className="block text-xs font-medium text-slate-300 mb-1">Allowed Vault Secrets</span>
+                <div className="flex flex-wrap gap-2">
+                  {secrets.map((sec) => (
+                    <label
+                      key={sec}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={targetSecrets.includes(sec)}
+                        onChange={() => setTargetSecrets((cur) => toggleItem(cur, sec))}
+                      />
+                      {sec}
+                    </label>
+                  ))}
+                </div>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={targetConfirm}
+                  onChange={(e) => setTargetConfirm(e.target.checked)}
+                />
+                Require human confirmation before deploy
+              </label>
+              <button
+                type="submit"
+                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+              >
+                {editingTargetId ? "Update Target" : "Create Target"}
+              </button>
+            </div>
+          </form>
+
+          <div className="space-y-2">
+            {targets.map((target) => (
+              <div
+                key={target.id}
+                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
+              >
+                <div>
+                  <p className="text-sm font-semibold text-white">{target.name}</p>
+                  <p className="text-xs text-slate-400">
+                    {target.target_type} · {target.require_confirmation ? "confirmation required" : "auto-confirm"}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    aria-label={`Edit Deploy Target ${target.name}`}
+                    onClick={() => startEditTarget(target)}
+                    className="rounded border border-slate-700 p-1.5 text-slate-300 hover:border-indigo-400 hover:text-white"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Delete Deploy Target ${target.name}`}
+                    onClick={() => void handleDeleteTarget(target.id)}
+                    className="rounded border border-slate-700 p-1.5 text-rose-400 hover:border-rose-500/50 hover:text-rose-300"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+            {targets.length === 0 && (
+              <p className="text-sm text-slate-400">No Deploy Targets configured yet.</p>
+            )}
+          </div>
         </div>
       )}
 

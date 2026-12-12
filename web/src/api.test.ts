@@ -1,8 +1,44 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { httpSofaAPI } from "./api";
+import type { DeployTarget } from "./types";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+describe("httpSofaAPI Deploy Targets", () => {
+  it("lists, creates, updates, and deletes targets through the deploy-target API", async () => {
+    const target: DeployTarget = {
+      id: "target-1",
+      name: "Production",
+      target_type: "ssh",
+      config: { host: "deploy.example.test" },
+      instructions: "Deploy with compose",
+      require_confirmation: true,
+      allowed_secrets: ["deploy-key"],
+      default_repository: "https://example.test/repo",
+    };
+    const updated = { ...target, name: "Production updated" };
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => [target] })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => target })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => updated })
+      .mockResolvedValueOnce({ ok: true, status: 204 });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(httpSofaAPI.listDeployTargets()).resolves.toEqual([target]);
+    await expect(httpSofaAPI.createDeployTarget(target)).resolves.toEqual(target);
+    await expect(httpSofaAPI.updateDeployTarget(target.id, { name: updated.name })).resolves.toEqual(updated);
+    await expect(httpSofaAPI.deleteDeployTarget(target.id)).resolves.toBeUndefined();
+
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? "GET"])).toEqual([
+      ["/api/deploy-targets", "GET"],
+      ["/api/deploy-targets", "POST"],
+      ["/api/deploy-targets/target-1", "PATCH"],
+      ["/api/deploy-targets/target-1", "DELETE"],
+    ]);
+  });
 });
 
 describe("httpSofaAPI factory manager", () => {

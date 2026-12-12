@@ -170,6 +170,22 @@ export interface AgentProfile {
 export type AgentProfileInput = Omit<AgentProfile, "id">;
 export type UpdateAgentProfileInput = Partial<AgentProfileInput>;
 
+export type DeployTargetType = "ssh" | "lightsail" | "docker-host" | "custom";
+
+export interface DeployTarget {
+  id: string;
+  name: string;
+  target_type: DeployTargetType;
+  config: Record<string, unknown>;
+  instructions: string;
+  require_confirmation: boolean;
+  allowed_secrets: string[];
+  default_repository: string;
+}
+
+export type DeployTargetInput = Omit<DeployTarget, "id">;
+export type UpdateDeployTargetInput = Partial<DeployTargetInput>;
+
 export interface UpdateColumnInput {
   agent_profile_id?: string;
   clear_profile?: boolean;
@@ -359,6 +375,11 @@ export interface SofaAPI {
   createAgentProfile(input: AgentProfileInput): Promise<AgentProfile>;
   updateAgentProfile(id: string, input: UpdateAgentProfileInput): Promise<AgentProfile>;
   deleteAgentProfile(id: string): Promise<void>;
+
+  listDeployTargets(): Promise<DeployTarget[]>;
+  createDeployTarget(input: DeployTargetInput): Promise<DeployTarget>;
+  updateDeployTarget(id: string, input: UpdateDeployTargetInput): Promise<DeployTarget>;
+  deleteDeployTarget(id: string): Promise<void>;
 
   updateColumn(id: string, input: UpdateColumnInput): Promise<Column>;
 
