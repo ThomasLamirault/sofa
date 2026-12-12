@@ -511,10 +511,13 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		} `json:"columns"`
 	}
 	_ = json.Unmarshal(boardRaw, &b)
-	var deployColID string
+	var deployColID, implementColID string
 	for _, c := range b.Columns {
 		if c.Stage == "deploy" {
 			deployColID = c.ID
+		}
+		if c.Stage == "implement" {
+			implementColID = c.ID
 		}
 	}
 	code, raw = doJSON(http.MethodPatch, "/api/columns/"+deployColID, map[string]any{
@@ -581,6 +584,72 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		if time.Now().After(deadline) {
 			b, _ := os.ReadFile(envDump)
 			t.Fatalf("expected profile deploy target env and prompt injected, got:\n%s", string(b))
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+
+	// A confirmation-required target attached to an Agent Profile must also gate
+	// runs outside Deploy; the agent must not start with deployment credentials
+	// until a human records approval.
+	if err := os.Remove(envDump); err != nil {
+		t.Fatalf("remove first run env dump: %v", err)
+	}
+	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
+		"title": "Implement with profile deployment target",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create implement ticket: %d %s", code, raw)
+	}
+	var implementTicket struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &implementTicket)
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+implementTicket.ID+"/move", map[string]string{"stage": "implement"})
+	if code != http.StatusOK {
+		t.Fatalf("move to implement: %d %s", code, raw)
+	}
+	code, raw = doJSON(http.MethodPatch, "/api/columns/"+implementColID, map[string]any{"agent_profile_id": prof.ID})
+	if code != http.StatusOK {
+		t.Fatalf("assign profile to implement column: %d %s", code, raw)
+	}
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+implementTicket.ID+"/rerun", nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("rerun implement ticket: %d %s", code, raw)
+	}
+
+	var implementRunID string
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		code, raw = doJSON(http.MethodGet, "/api/tickets/"+implementTicket.ID+"/runs", nil)
+		var runs []struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+		}
+		_ = json.Unmarshal(raw, &runs)
+		if len(runs) > 0 && runs[0].Status == string(board.StatusWaitingInput) {
+			implementRunID = runs[0].ID
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("non-Deploy run did not wait for human confirmation (HTTP %d): %s", code, raw)
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if _, err := os.Stat(envDump); !os.IsNotExist(err) {
+		t.Fatalf("non-Deploy agent executed before approval; env dump error=%v", err)
+	}
+	code, raw = doJSON(http.MethodPost, "/api/runs/"+implementRunID+"/confirmation", map[string]bool{"approved": true})
+	if code != http.StatusAccepted {
+		t.Fatalf("approve non-Deploy run: %d %s", code, raw)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for {
+		if b, err := os.ReadFile(envDump); err == nil && bytes.Contains(b, []byte("TARGET=staging-ssh")) {
+			break
+		}
+		if time.Now().After(deadline) {
+			b, _ := os.ReadFile(envDump)
+			t.Fatalf("expected non-Deploy agent to start after approval, got:\n%s", string(b))
 		}
 		time.Sleep(40 * time.Millisecond)
 	}

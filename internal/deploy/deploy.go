@@ -20,8 +20,8 @@ type Runtime struct {
 
 // PrepareRuntime resolves DeployTarget secrets, writes any private SSH key to an
 // ephemeral chmod 0600 file (removed when cleanup is called), and formats deployment
-// instructions plus confirmation status for the Deploy stage prompt. The server enforces
-// confirmation before starting the Deploy agent.
+// instructions plus confirmation status for the agent prompt. The server enforces
+// confirmation before starting an agent run that uses this target.
 func PrepareRuntime(ctx context.Context, target board.DeployTarget, fetch SecretFetcher) (Runtime, func(), error) {
 	rt := Runtime{
 		Env: map[string]string{
@@ -90,7 +90,7 @@ func PrepareRuntime(ctx context.Context, target board.DeployTarget, fetch Secret
 		b.WriteString("SSH key path is available in $SOFA_SSH_KEY_PATH (never print its contents).\n")
 	}
 	if target.RequireConfirmation {
-		b.WriteString("\nSoFA will not start this Deploy agent until a human approves the deployment in the ticket terminal. After approval, follow the configured deployment instructions.\n")
+		b.WriteString("\nSoFA will not start the agent with this target until a human approves the deployment in the ticket terminal. After approval, follow the configured deployment instructions.\n")
 	}
 	rt.PromptContext = b.String()
 

@@ -52,7 +52,32 @@ func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
-	if t.Stage == board.StageDeploy {
+	requiresConfirmation := t.Stage == board.StageDeploy
+	if !requiresConfirmation {
+		col, err := s.store.GetColumnByID(r.Context(), t.ColumnID)
+		if err != nil {
+			writeStoreError(w, err)
+			return
+		}
+		if col.AgentProfileID != nil {
+			profile, err := s.store.GetAgentProfile(r.Context(), *col.AgentProfileID)
+			if err != nil {
+				writeStoreError(w, err)
+				return
+			}
+			if profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
+				target, err := s.store.GetDeployTarget(r.Context(), *profile.DeployTargetID)
+				if err != nil {
+					writeStoreError(w, err)
+					return
+				}
+				requiresConfirmation = target.RequireConfirmation
+			}
+		}
+	}
+	if requiresConfirmation {
+		// Confirmation waits for a separate HTTP approval request, so do not hold
+		// the rerun response open while the run is waiting_input.
 		go func() {
 			_, _, _ = s.startTicketRun(context.Background(), ticketID, "")
 		}()
@@ -227,9 +252,6 @@ func (s *Server) awaitDeployConfirmation(ctx context.Context, ticketID, runID st
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	pending := &confirmationRequest{ticketID: ticketID, result: make(chan bool, 1), cancel: cancel}
-	if _, err := s.store.UpdateStageRun(ctx, runID, board.StatusWaitingInput, 0, 0, "", false); err != nil {
-		return err
-	}
 	s.terminals.mu.Lock()
 	s.terminals.confirmations[runID] = pending
 	s.terminals.mu.Unlock()
@@ -240,6 +262,9 @@ func (s *Server) awaitDeployConfirmation(ctx context.Context, ticketID, runID st
 		}
 		s.terminals.mu.Unlock()
 	}()
+	if _, err := s.store.UpdateStageRun(ctx, runID, board.StatusWaitingInput, 0, 0, "", false); err != nil {
+		return err
+	}
 	s.events.publish("ticket.updated", map[string]any{
 		"id":               ticketID,
 		"execution_status": board.StatusWaitingInput,
@@ -447,7 +472,10 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 			env[k] = v
 		}
 		secretValues = append(secretValues, rt.SecretValues...)
-		if t.Stage == board.StageDeploy && target.RequireConfirmation {
+		// A deploy target attached through any supported precedence path can expose
+		// deployment credentials and commands, so its confirmation requirement must
+		// gate the run before the agent process starts, regardless of board stage.
+		if target.RequireConfirmation {
 			if err := s.awaitDeployConfirmation(ctx, t.ID, run.ID); err != nil {
 				deployCleanup()
 				return board.StageRun{}, nil, err
