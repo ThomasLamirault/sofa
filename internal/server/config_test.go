@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -14,6 +15,28 @@ import (
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/vault"
 )
+
+func lockTestVault(t *testing.T) {
+	t.Helper()
+
+	lockPath := filepath.Join(os.TempDir(), "sofa-openbao-test.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open test vault lock %s: %v", lockPath, err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lockFile.Close()
+		t.Fatalf("lock test vault %s: %v", lockPath, err)
+	}
+	t.Cleanup(func() {
+		if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN); err != nil {
+			t.Errorf("unlock test vault %s: %v", lockPath, err)
+		}
+		if err := lockFile.Close(); err != nil {
+			t.Errorf("close test vault lock %s: %v", lockPath, err)
+		}
+	})
+}
 
 func openTestVaultClient(t *testing.T) *vault.Client {
 	t.Helper()
@@ -25,6 +48,7 @@ func openTestVaultClient(t *testing.T) *vault.Client {
 }
 
 func TestVaultInitUnsealAndSecretCRUD(t *testing.T) {
+	lockTestVault(t)
 	vc := openTestVaultClient(t)
 	srv := server.New(server.Config{Vault: vc})
 

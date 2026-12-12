@@ -18,6 +18,7 @@ import (
 )
 
 func TestProjectsVaultVariablesTicketAssociationAndAgentContext(t *testing.T) {
+	lockTestVault(t)
 	ctx := context.Background()
 	store := openIsolatedTestStore(t)
 
