@@ -5,6 +5,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("httpSofaAPI deploy targets", () => {
+  it("lists configured deploy targets from the deploy-targets endpoint", async () => {
+    const targets = [{ id: "target-1", name: "Production" }];
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => targets,
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(httpSofaAPI.listDeployTargets()).resolves.toEqual(targets);
+    expect(fetchMock).toHaveBeenCalledWith("/api/deploy-targets", {
+      headers: { "Content-Type": "application/json" },
+    });
+  });
+});
+
 describe("httpSofaAPI factory manager", () => {
   it("updates Factory Manager config with PATCH and the supplied body", async () => {
     const updated = {

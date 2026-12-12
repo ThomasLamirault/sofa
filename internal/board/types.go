@@ -364,6 +364,7 @@ const (
 type TransitionGate struct {
 	Mode                TransitionGateMode `json:"mode"`
 	AgentProfileID      *string            `json:"agent_profile_id,omitempty"`
+	DeployTargetID      *string            `json:"deploy_target_id,omitempty"`
 	FallbackStage       Stage              `json:"fallback_stage"`
 	ConfidenceThreshold float64            `json:"confidence_threshold"`
 	Criteria            string             `json:"criteria"`
@@ -394,6 +395,14 @@ func NormalizeTransitionGates(in map[Stage]TransitionGate) (map[Stage]Transition
 			return nil, ErrInvalidInput
 		}
 		g.Criteria = strings.TrimSpace(g.Criteria)
+		if g.DeployTargetID != nil {
+			trimmed := strings.TrimSpace(*g.DeployTargetID)
+			if trimmed == "" {
+				g.DeployTargetID = nil
+			} else {
+				g.DeployTargetID = &trimmed
+			}
+		}
 		if g.Mode != GateModeAgentProfile {
 			g.AgentProfileID = nil
 		} else if g.AgentProfileID == nil || strings.TrimSpace(*g.AgentProfileID) == "" {
