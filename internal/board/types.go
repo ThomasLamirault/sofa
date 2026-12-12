@@ -2,6 +2,7 @@ package board
 
 import (
 	"errors"
+	"math"
 	"net/url"
 	"strings"
 	"time"
@@ -559,6 +560,49 @@ func splitKeyWords(key string) []string {
 	return words
 }
 
+func looksLikeAWSAccessKeyID(value string) bool {
+	if len(value) != 20 {
+		return false
+	}
+	var prefix [4]byte
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			return false
+		}
+		if i < len(prefix) {
+			prefix[i] = c
+		}
+	}
+	return string(prefix[:]) == "AKIA" || string(prefix[:]) == "ASIA"
+}
+
+func looksLikeHighEntropyToken(value string) bool {
+	if len(value) < 32 {
+		return false
+	}
+	counts := make(map[rune]int)
+	for _, char := range value {
+		// Restrict this fallback heuristic to token-like strings; punctuation
+		// used by hostnames and paths should not make them look like credentials.
+		if !((char >= 'a' && char <= 'z') || (char >= 'A' && char <= 'Z') ||
+			(char >= '0' && char <= '9') || strings.ContainsRune("_-+=", char)) {
+			return false
+		}
+		counts[char]++
+	}
+	length := float64(len(value))
+	entropy := 0.0
+	for _, count := range counts {
+		probability := float64(count) / length
+		entropy -= probability * math.Log2(probability)
+	}
+	return entropy >= 4.0
+}
+
 func looksLikeEmbeddedSecret(value string) bool {
 	trimmed := strings.TrimSpace(value)
 	if trimmed == "" {
@@ -573,7 +617,7 @@ func looksLikeEmbeddedSecret(value string) bool {
 			return true
 		}
 	}
-	if strings.HasPrefix(strings.ToUpper(trimmed), "AKIA") && len(trimmed) >= 16 {
+	if looksLikeAWSAccessKeyID(trimmed) || looksLikeHighEntropyToken(trimmed) {
 		return true
 	}
 	if strings.HasPrefix(lower, "bearer ") || strings.Contains(lower, "password=") || strings.Contains(lower, "token=") {

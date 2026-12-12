@@ -29,6 +29,9 @@ func TestValidateDeploymentConfigRejectsSecretKeysAndEmbeddedSecrets(t *testing.
 		{name: "github pat value", config: map[string]any{"host": "ghp_1234567890abcdef"}},
 		{name: "private key pem value", config: map[string]any{"host": "-----BEGIN OPENSSH PRIVATE KEY-----"}},
 		{name: "aws key value", config: map[string]any{"host": "AKIAIOSFODNN7EXAMPLE"}},
+		{name: "lowercase aws key value", config: map[string]any{"host": "akiaiosfodnn7example"}},
+		{name: "aws session key value", config: map[string]any{"host": "ASIAIOSFODNN7EXAMPLE"}},
+		{name: "high-entropy token", config: map[string]any{"host": "a8F2kL9mQ4vX7pR3zT6wB1nH5cD0sG8j"}},
 		{name: "bearer header value", config: map[string]any{"endpoint": "Bearer my-secret"}},
 		{name: "url with password", config: map[string]any{"endpoint": "https://admin:hunter2@example.com"}},
 	}
@@ -50,6 +53,35 @@ func TestValidateDeploymentConfigRejectsSecretKeysAndEmbeddedSecrets(t *testing.
 			}
 			if err := dt.NormalizeAndValidate(); !errors.Is(err, board.ErrInvalidInput) {
 				t.Fatalf("expected ErrInvalidInput on DeployTargetInput for %s, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestValidateDeploymentConfigAllowsOrdinaryHostAndPathValues(t *testing.T) {
+	accepted := []struct {
+		name  string
+		key   string
+		value string
+	}{
+		{name: "asia domain", key: "host", value: "asia.example.com"},
+		{name: "asia internal host", key: "host", value: "sydney-asia.internal"},
+		{name: "asia path", key: "path", value: "/srv/asia/app"},
+		{name: "akia internal host", key: "host", value: "akiahost.internal"},
+		{name: "long production host", key: "host", value: "very-long-service-name-production.eu-west-3.example.com"},
+		{name: "long application path", key: "path", value: "/var/www/applications/my-service/releases/current/public"},
+	}
+
+	for _, tc := range accepted {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := map[string]any{tc.key: tc.value}
+			dt := board.DeployTargetInput{
+				Name:       "x",
+				TargetType: board.DeployTargetSSH,
+				Config:     cfg,
+			}
+			if err := dt.NormalizeAndValidate(); err != nil {
+				t.Fatalf("expected ordinary host/path value to pass validation, got: %v", err)
 			}
 		})
 	}
