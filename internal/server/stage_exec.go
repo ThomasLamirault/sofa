@@ -48,6 +48,15 @@ func (s *Server) handleRerunTicket(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
 		return
 	}
+	if t, err := s.store.GetTicket(r.Context(), ticketID); err == nil && t.Stage == board.StageDeploy && t.ProjectID != nil {
+		if pr, perr := s.store.GetProject(r.Context(), *t.ProjectID); perr == nil && pr.DeploymentConfig != nil &&
+			pr.DeploymentConfig.RequireConfirmation != nil && *pr.DeploymentConfig.RequireConfirmation {
+			// Confirmation waits for a separate HTTP approval; don't hold the response.
+			go func() { _, _, _ = s.startTicketRun(context.Background(), ticketID, "") }()
+			writeJSON(w, http.StatusAccepted, map[string]string{"status": "queued", "ticket_id": ticketID})
+			return
+		}
+	}
 	run, _, err := s.startTicketRun(r.Context(), ticketID, "")
 	if err != nil {
 		writeStoreError(w, err)
@@ -212,6 +221,48 @@ func (s *Server) executeStageRun(
 	}
 }
 
+func (s *Server) awaitDeployConfirmation(ctx context.Context, ticketID, runID string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pending := &confirmationRequest{ticketID: ticketID, result: make(chan bool, 1), cancel: cancel}
+	s.terminals.mu.Lock()
+	s.terminals.confirmations[runID] = pending
+	s.terminals.mu.Unlock()
+	defer func() {
+		s.terminals.mu.Lock()
+		if s.terminals.confirmations[runID] == pending {
+			delete(s.terminals.confirmations, runID)
+		}
+		s.terminals.mu.Unlock()
+	}()
+	if _, err := s.store.UpdateStageRun(ctx, runID, board.StatusWaitingInput, 0, 0, "", false); err != nil {
+		return err
+	}
+	s.events.publish("ticket.updated", map[string]any{
+		"id":               ticketID,
+		"execution_status": board.StatusWaitingInput,
+		"run_id":           runID,
+	})
+
+	select {
+	case approved := <-pending.result:
+		if !approved {
+			_, _ = s.store.UpdateStageRun(context.Background(), runID, board.StatusFailed, 0, 0, "deployment confirmation rejected", true)
+			s.events.publish("ticket.updated", map[string]any{"id": ticketID, "execution_status": board.StatusFailed})
+			return errors.New("deployment confirmation rejected")
+		}
+		_, err := s.store.UpdateStageRun(ctx, runID, board.StatusRunning, 0, 0, "", false)
+		if err == nil {
+			s.events.publish("ticket.updated", map[string]any{"id": ticketID, "execution_status": board.StatusRunning, "run_id": runID})
+		}
+		return err
+	case <-ctx.Done():
+		_, _ = s.store.UpdateStageRun(context.Background(), runID, board.StatusCancelled, 0, 0, "cancelled", true)
+		s.events.publish("ticket.updated", map[string]any{"id": ticketID, "execution_status": board.StatusCancelled})
+		return ctx.Err()
+	}
+}
+
 func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string) (board.StageRun, *activeSession, error) {
 	t, err := s.store.GetTicket(ctx, ticketID)
 	if err != nil {
@@ -237,6 +288,13 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 		}
 	}
 
+	var project *board.Project
+	if t.ProjectID != nil && *t.ProjectID != "" {
+		if p, projectErr := s.store.GetProject(ctx, *t.ProjectID); projectErr == nil {
+			project = &p
+		}
+	}
+
 	s.stopTicketSession(ticketID)
 
 	if sessionID == "" {
@@ -245,6 +303,11 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	run, err := s.store.CreateStageRun(ctx, t.ID, t.Stage, col.AgentProfileID, sessionID)
 	if err != nil {
 		return board.StageRun{}, nil, fmt.Errorf("create stage run: %w", err)
+	}
+	if t.Stage == board.StageDeploy && (project == nil || project.DeploymentConfig == nil) {
+		const message = "deployment is not configured for this project"
+		failedRun, _ := s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, message, true)
+		return failedRun, nil, errors.New(message)
 	}
 
 	env := map[string]string{
@@ -256,7 +319,10 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	var secretValues []string
 	var githubToken string
 	if s.vault != nil {
-		secretNames := append([]string{}, profile.AllowedSecrets...)
+		var secretNames []string
+		if t.Stage != board.StageDeploy {
+			secretNames = append(secretNames, profile.AllowedSecrets...)
+		}
 		if profile.APIKeySecretName != "" {
 			secretNames = append(secretNames, profile.APIKeySecretName)
 		}
@@ -279,38 +345,30 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 	}
 
 	effectiveRepo := strings.TrimSpace(t.Repository)
-	effectiveDeployTargetID := t.DeployTargetID
-	var project *board.Project
 	var projectVarEnvNames []string
-	if t.ProjectID != nil && *t.ProjectID != "" {
-		if p, pErr := s.store.GetProject(ctx, *t.ProjectID); pErr == nil {
-			project = &p
-			if strings.TrimSpace(p.Repository) != "" {
-				effectiveRepo = strings.TrimSpace(p.Repository)
-			}
-			if (effectiveDeployTargetID == nil || *effectiveDeployTargetID == "") && p.DefaultDeployTargetID != nil {
-				effectiveDeployTargetID = p.DefaultDeployTargetID
-			}
-			env["SOFA_PROJECT_ID"] = p.ID
-			env["SOFA_PROJECT_NAME"] = p.Name
-			if s.vault != nil {
-				for _, varName := range p.VariableNames {
-					val, vErr := s.vault.GetProjectVariable(ctx, p.ID, varName)
-					if vErr != nil || val == "" {
-						continue
-					}
-					secretValues = append(secretValues, val)
-					sanitized := board.SanitizeEnvName(varName)
-					env["SOFA_PROJECT_VAR_"+sanitized] = val
-					if !isProtectedEnvName(sanitized) {
-						env[sanitized] = val
-						projectVarEnvNames = append(projectVarEnvNames, sanitized)
-					} else {
-						projectVarEnvNames = append(projectVarEnvNames, "SOFA_PROJECT_VAR_"+sanitized)
-					}
-					if githubToken == "" && strings.Contains(strings.ToLower(varName), "github") {
-						githubToken = val
-					}
+	if project != nil {
+		if strings.TrimSpace(project.Repository) != "" {
+			effectiveRepo = strings.TrimSpace(project.Repository)
+		}
+		env["SOFA_PROJECT_ID"] = project.ID
+		env["SOFA_PROJECT_NAME"] = project.Name
+		if s.vault != nil {
+			for _, varName := range project.VariableNames {
+				val, vErr := s.vault.GetProjectVariable(ctx, project.ID, varName)
+				if vErr != nil || val == "" {
+					continue
+				}
+				secretValues = append(secretValues, val)
+				sanitized := board.SanitizeEnvName(varName)
+				env["SOFA_PROJECT_VAR_"+sanitized] = val
+				if !isProtectedEnvName(sanitized) {
+					env[sanitized] = val
+					projectVarEnvNames = append(projectVarEnvNames, sanitized)
+				} else {
+					projectVarEnvNames = append(projectVarEnvNames, "SOFA_PROJECT_VAR_"+sanitized)
+				}
+				if githubToken == "" && strings.Contains(strings.ToLower(varName), "github") {
+					githubToken = val
 				}
 			}
 		}
@@ -362,32 +420,40 @@ func (s *Server) startTicketRun(ctx context.Context, ticketID, sessionID string)
 
 	deployCleanup := func() {}
 	var deployPrompt string
-	var runtimeDeployTargetID *string
-	if t.Stage == board.StageDeploy {
-		// Precedence on Deploy: Ticket override > Project default > Agent Profile default.
-		runtimeDeployTargetID = effectiveDeployTargetID
-		if (runtimeDeployTargetID == nil || *runtimeDeployTargetID == "") && profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
-			runtimeDeployTargetID = profile.DeployTargetID
+	if t.Stage == board.StageDeploy && project != nil && project.DeploymentConfig != nil {
+		config := project.DeploymentConfig
+		requireConfirmation := config.RequireConfirmation != nil && *config.RequireConfirmation
+		target := board.DeployTarget{
+			Name:                project.Name,
+			TargetType:          config.TargetType,
+			Config:              config.Config,
+			Instructions:        config.Instructions,
+			RequireConfirmation: requireConfirmation,
+			AllowedSecrets:      config.AllowedSecrets,
+			DefaultRepository:   project.Repository,
 		}
-	} else if profile.DeployTargetID != nil && *profile.DeployTargetID != "" {
-		// On non-Deploy stages, inject the Deploy Target only when explicitly configured on the Agent Profile.
-		runtimeDeployTargetID = profile.DeployTargetID
-	}
-	if runtimeDeployTargetID != nil && *runtimeDeployTargetID != "" {
-		if target, dtErr := s.store.GetDeployTarget(ctx, *runtimeDeployTargetID); dtErr == nil {
-			var fetcher deploy.SecretFetcher
-			if s.vault != nil {
-				fetcher = s.vault.GetSecret
-			}
-			if rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher); rtErr == nil {
-				deployCleanup = cleanup
-				deployPrompt = rt.PromptContext
-				for k, v := range rt.Env {
-					env[k] = v
-				}
-				secretValues = append(secretValues, rt.SecretValues...)
+		var fetcher deploy.SecretFetcher
+		if s.vault != nil {
+			fetcher = s.vault.GetSecret
+		}
+		rt, cleanup, rtErr := deploy.PrepareRuntime(ctx, target, fetcher)
+		if rtErr != nil {
+			_, _ = s.store.UpdateStageRun(ctx, run.ID, board.StatusFailed, 0, 0, rtErr.Error(), true)
+			return board.StageRun{}, nil, rtErr
+		}
+		deployCleanup = cleanup
+		if target.RequireConfirmation {
+			// Block the agent (and deployment credentials) until a human approves.
+			if err := s.awaitDeployConfirmation(ctx, t.ID, run.ID); err != nil {
+				deployCleanup()
+				return board.StageRun{}, nil, err
 			}
 		}
+		deployPrompt = rt.PromptContext
+		for k, v := range rt.Env {
+			env[k] = v
+		}
+		secretValues = append(secretValues, rt.SecretValues...)
 	}
 
 	activeSkillsPrompt, activeSkillNames := skills.BuildActiveSkillsPrompt(profile.SelectedSkills)

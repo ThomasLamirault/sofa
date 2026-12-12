@@ -116,7 +116,6 @@ export interface CreateTicketInput {
   tags: string[];
   project_id?: string;
   repository?: string;
-  deploy_target_id?: string;
 }
 
 export interface UpdateTicketInput {
@@ -127,8 +126,6 @@ export interface UpdateTicketInput {
   project_id?: string;
   clear_project?: boolean;
   repository?: string;
-  deploy_target_id?: string;
-  clear_deploy_target?: boolean;
 }
 
 export interface VaultStatus {
@@ -168,27 +165,10 @@ export interface AgentProfile {
   system_prompt: string;
   selected_skills: string[];
   allowed_secrets: string[];
-  deploy_target_id?: string | null;
 }
 
 export type AgentProfileInput = Omit<AgentProfile, "id">;
-export type UpdateAgentProfileInput = Partial<AgentProfileInput> & {
-  clear_deploy_target?: boolean;
-};
-
-export interface DeployTarget {
-  id: string;
-  name: string;
-  target_type: "ssh" | "lightsail" | "docker-host" | "custom";
-  config: Record<string, unknown>;
-  instructions: string;
-  require_confirmation: boolean;
-  allowed_secrets: string[];
-  default_repository: string;
-}
-
-export type DeployTargetInput = Omit<DeployTarget, "id">;
-export type UpdateDeployTargetInput = Partial<DeployTargetInput>;
+export type UpdateAgentProfileInput = Partial<AgentProfileInput>;
 
 export interface UpdateColumnInput {
   agent_profile_id?: string;
@@ -312,12 +292,20 @@ export interface AppSettings {
   repositories_root: string;
 }
 
+export interface ProjectDeploymentConfig {
+  target_type: "ssh" | "lightsail" | "docker-host" | "custom";
+  config: Record<string, unknown>;
+  instructions: string;
+  require_confirmation: boolean;
+  allowed_secrets: string[];
+}
+
 export interface Project {
   id: string;
   name: string;
   description: string;
   repository: string;
-  default_deploy_target_id?: string | null;
+  deployment_config?: ProjectDeploymentConfig | null;
   variable_names: string[];
   transition_gates?: Partial<Record<Stage, TransitionGate>>;
 }
@@ -326,7 +314,7 @@ export interface ProjectInput {
   name: string;
   description: string;
   repository: string;
-  default_deploy_target_id?: string;
+  deployment_config?: ProjectDeploymentConfig;
   transition_gates?: Partial<Record<Stage, TransitionGate>>;
 }
 
@@ -334,8 +322,8 @@ export interface UpdateProjectInput {
   name?: string;
   description?: string;
   repository?: string;
-  default_deploy_target_id?: string;
-  clear_deploy_target?: boolean;
+  deployment_config?: ProjectDeploymentConfig;
+  clear_deployment?: boolean;
   transition_gates?: Partial<Record<Stage, TransitionGate>>;
 }
 
@@ -371,11 +359,6 @@ export interface SofaAPI {
   createAgentProfile(input: AgentProfileInput): Promise<AgentProfile>;
   updateAgentProfile(id: string, input: UpdateAgentProfileInput): Promise<AgentProfile>;
   deleteAgentProfile(id: string): Promise<void>;
-
-  listDeployTargets(): Promise<DeployTarget[]>;
-  createDeployTarget(input: DeployTargetInput): Promise<DeployTarget>;
-  updateDeployTarget(id: string, input: UpdateDeployTargetInput): Promise<DeployTarget>;
-  deleteDeployTarget(id: string): Promise<void>;
 
   updateColumn(id: string, input: UpdateColumnInput): Promise<Column>;
 

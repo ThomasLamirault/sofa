@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -11,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"github.com/ThomasLamirault/SoFa/internal/gate"
@@ -168,30 +168,23 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	if code != http.StatusAccepted {
 		t.Fatalf("rerun implement: %d", code)
 	}
-	deadline := time.Now().Add(4 * time.Second)
-	for {
-		if b, err := os.ReadFile(promptDump); err == nil && strings.Contains(string(b), "Missing error handling") {
-			break
+	waitForTestCondition(t, "gate rejection feedback in agent prompt", func() (bool, string) {
+		b, err := os.ReadFile(promptDump)
+		if err != nil {
+			return false, fmt.Sprintf("prompt dump not written: %v", err)
 		}
-		if time.Now().After(deadline) {
-			b, _ := os.ReadFile(promptDump)
-			t.Fatalf("expected rejection feedback in agent prompt, got:\n%s", string(b))
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
+		return strings.Contains(string(b), "Missing error handling"), string(b)
+	})
 
-	// Wait briefly for non-temporal async gate eval from rerun (#2) or drive remaining rejects to hit cap=3
-	deadline = time.Now().Add(3 * time.Second)
-	for {
-		cur, _ := store.GetTicket(ctx, tk.ID)
-		if cur.AutoRejectCount >= 2 {
-			break
+	// Wait for non-temporal async gate evaluation from rerun (#2) before driving
+	// the remaining rejects to the anti-loop cap.
+	waitForTestCondition(t, "second asynchronous gate rejection", func() (bool, string) {
+		cur, err := store.GetTicket(ctx, tk.ID)
+		if err != nil {
+			return false, fmt.Sprintf("ticket lookup failed: %v", err)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expected async gate evaluation to record reject #2, got count=%d", cur.AutoRejectCount)
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
+		return cur.AutoRejectCount >= 2, fmt.Sprintf("auto reject count=%d", cur.AutoRejectCount)
+	})
 
 	// Trigger reject #3 (still allowed, count -> 3)
 	res3, err := srv.EvaluateTransitionGate(ctx, orchestrator.EvaluateTransitionGateInput{

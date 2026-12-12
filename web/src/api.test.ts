@@ -5,17 +5,14 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe("httpSofaAPI deploy targets", () => {
-  it("updates a target with PATCH, an encoded id, and the supplied body", async () => {
+describe("httpSofaAPI factory manager", () => {
+  it("updates Factory Manager config with PATCH and the supplied body", async () => {
     const updated = {
-      id: "prod/blue",
-      name: "Production",
-      target_type: "ssh",
-      config: { host: "example.com" },
-      instructions: "Deploy safely",
-      require_confirmation: true,
-      allowed_secrets: [],
-      default_repository: "",
+      enabled: true,
+      interval_seconds: 900,
+      check_on_done: true,
+      system_prompt: "",
+      updated_at: "2026-12-12T12:00:00Z",
     };
     const fetchMock = vi.fn().mockResolvedValue({
       ok: true,
@@ -23,11 +20,11 @@ describe("httpSofaAPI deploy targets", () => {
       json: async () => updated,
     });
     vi.stubGlobal("fetch", fetchMock);
-    const input = { name: "Production", config: { host: "example.com" } };
+    const input = { enabled: true, interval_seconds: 900 };
 
-    await expect(httpSofaAPI.updateDeployTarget("prod/blue", input)).resolves.toEqual(updated);
+    await expect(httpSofaAPI.updateFactoryManagerConfig!(input)).resolves.toEqual(updated);
 
-    expect(fetchMock).toHaveBeenCalledWith("/api/deploy-targets/prod%2Fblue", {
+    expect(fetchMock).toHaveBeenCalledWith("/api/manager/config", {
       headers: { "Content-Type": "application/json" },
       method: "PATCH",
       body: JSON.stringify(input),

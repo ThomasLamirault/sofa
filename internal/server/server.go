@@ -218,6 +218,9 @@ func (s *Server) handleMoveTicket(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	// A move supersedes any active session or pending human confirmation in
+	// every mode, including the non-Temporal fallback.
+	s.stopTicketSession(id)
 	if s.orchestrator != nil {
 		if col, colErr := s.store.GetColumnByID(r.Context(), t.ColumnID); colErr == nil {
 			_ = s.orchestrator.OnStageMoved(r.Context(), t, col.TimeoutSeconds)
