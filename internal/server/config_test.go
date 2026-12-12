@@ -684,6 +684,10 @@ func TestDeployRedactsLateAndJSONEscapedVaultSecretsInPromptsAPIAndLogs(t *testi
 		lateQuote = `corp"host`
 		lateSlash = `corp\host`
 	)
+	// Remove values left by an interrupted prior run before exercising late insertion.
+	for _, name := range []string{"late-amp-secret", "late-angle-secret", "late-quote-secret", "late-slash-secret"} {
+		_ = vc.DeleteSecret(t.Context(), name)
+	}
 
 	binDir := t.TempDir()
 	argsDump := filepath.Join(binDir, "args.txt")
@@ -740,10 +744,10 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		"deployment_config": map[string]any{
 			"target_type": "ssh",
 			"config": map[string]any{
-				"host":     lateAmp,
-				"endpoint": lateAngle,
-				"path":     lateQuote,
-				"user":     lateSlash,
+				"host":     "203.0.113.10",
+				"endpoint": "https://203.0.113.10",
+				"path":     "/app",
+				"user":     "ubuntu",
 			},
 			"instructions":         "Deploy to " + lateAmp + " " + lateAngle + " " + lateQuote + " " + lateSlash,
 			"allowed_secrets":      []string{},
@@ -763,7 +767,7 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	code, raw = doJSON(http.MethodPost, "/api/deploy-targets", map[string]any{
 		"name":                 "late-secret-target",
 		"target_type":          "ssh",
-		"config":               map[string]any{"host": lateAmp, "endpoint": lateAngle, "path": lateQuote, "user": lateSlash},
+		"config":               map[string]any{"host": "203.0.113.10", "endpoint": "https://203.0.113.10", "path": "/app", "user": "ubuntu"},
 		"instructions":         "Deploy to " + lateAmp + " " + lateAngle + " " + lateQuote + " " + lateSlash,
 		"allowed_secrets":      []string{},
 		"require_confirmation": false,

@@ -8,6 +8,8 @@ import type {
   BulkApproveResult,
   Column,
   CreateTicketInput,
+  DeployTarget,
+  DeployTargetInput,
   FactoryManagerConfig,
   FactoryManagerState,
   GateDecision,
@@ -24,6 +26,7 @@ import type {
   Ticket,
   UpdateAgentProfileInput,
   UpdateColumnInput,
+  UpdateDeployTargetInput,
   UpdateFactoryManagerConfigInput,
   UpdateProjectInput,
   UpdateTicketInput,
@@ -224,6 +227,30 @@ export const httpSofaAPI: SofaAPI = {
 
   async deleteAgentProfile(id: string): Promise<void> {
     await requestJSON(`/api/agent-profiles/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+  },
+
+  listDeployTargets(): Promise<DeployTarget[]> {
+    return requestJSON<DeployTarget[]>("/api/deploy-targets");
+  },
+
+  createDeployTarget(input: DeployTargetInput): Promise<DeployTarget> {
+    return requestJSON<DeployTarget>("/api/deploy-targets", {
+      method: "POST",
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateDeployTarget(id: string, input: UpdateDeployTargetInput): Promise<DeployTarget> {
+    return requestJSON<DeployTarget>(`/api/deploy-targets/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  async deleteDeployTarget(id: string): Promise<void> {
+    await requestJSON(`/api/deploy-targets/${encodeURIComponent(id)}`, {
       method: "DELETE",
     });
   },

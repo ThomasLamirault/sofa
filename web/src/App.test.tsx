@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import App from "./App";
@@ -10,6 +10,8 @@ import type {
   BoardFilter,
   Column,
   CreateTicketInput,
+  DeployTarget,
+  DeployTargetInput,
   ExecutionStatus,
   Skill,
   SkillLibrary,
@@ -20,6 +22,7 @@ import type {
   Ticket,
   UpdateAgentProfileInput,
   UpdateColumnInput,
+  UpdateDeployTargetInput,
   UpdateTicketInput,
   VaultStatus,
 } from "./types";
@@ -31,6 +34,8 @@ function makeInMemoryAPI(
     discoveredSkills?: Skill[];
     artifacts?: Artifact[];
     decisions?: import("./types").GateDecision[];
+    vaultSecrets?: string[];
+    deployTargets?: import("./types").DeployTarget[];
   },
 ): {
   api: SofaAPI;
@@ -45,12 +50,13 @@ function makeInMemoryAPI(
     sealed: false,
     authenticated: true,
   };
-  const secrets = new Map<string, string>();
+  const secrets = new Map<string, string>(opts?.vaultSecrets?.map((name) => [name, "test-secret"]) ?? []);
   const libraries: SkillLibrary[] = [];
   const discoveredSkills: Skill[] = opts?.discoveredSkills ?? [];
   const profiles: AgentProfile[] = [];
   const artifacts: Artifact[] = opts?.artifacts ? [...opts.artifacts] : [];
   const projects: import("./types").Project[] = [];
+  const deployTargets = opts?.deployTargets ?? [];
 
   const columns: Omit<Column, "tickets">[] = [
     { id: "col-draft", board_id: "board-1", stage: "draft", name: "Draft", position: 0, stage_prompt: "", max_concurrency: 1, timeout_seconds: 1800 },
@@ -234,6 +240,25 @@ function makeInMemoryAPI(
     async deleteAgentProfile(id: string): Promise<void> {
       const idx = profiles.findIndex((p) => p.id === id);
       if (idx >= 0) profiles.splice(idx, 1);
+    },
+
+    async listDeployTargets(): Promise<DeployTarget[]> {
+      return deployTargets.map((target) => ({ ...target, config: { ...target.config }, allowed_secrets: [...target.allowed_secrets] }));
+    },
+    async createDeployTarget(input: DeployTargetInput): Promise<DeployTarget> {
+      const target = { ...input, id: `target-${deployTargets.length + 1}`, created_at: "2026-01-01T00:00:00Z", updated_at: "2026-01-01T00:00:00Z" };
+      deployTargets.push(target);
+      return target;
+    },
+    async updateDeployTarget(id: string, input: UpdateDeployTargetInput): Promise<DeployTarget> {
+      const target = deployTargets.find((item) => item.id === id);
+      if (!target) throw new Error("not found");
+      Object.assign(target, input);
+      return { ...target };
+    },
+    async deleteDeployTarget(id: string): Promise<void> {
+      const idx = deployTargets.findIndex((item) => item.id === id);
+      if (idx >= 0) deployTargets.splice(idx, 1);
     },
 
     async updateColumn(id: string, input: UpdateColumnInput): Promise<Column> {
@@ -507,7 +532,7 @@ describe("SoFa Kanban Board", () => {
     const designSelect = await screen.findByLabelText(/design agent profile/i);
     await user.selectOptions(designSelect, "prof-1");
 
-    expect(screen.queryByRole("tab", { name: /deploy targets/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /deploy targets/i })).toBeInTheDocument();
 
     // Return to Board and verify Design column shows assigned profile name
     await user.click(screen.getByRole("button", { name: /back to board/i }));
@@ -724,15 +749,92 @@ describe("SoFa Kanban Board", () => {
     expect(within(draftCol).getByText("SoFa App")).toBeInTheDocument();
   });
 
-  it("does not expose deploy target selectors on agent profiles", async () => {
+  it("saves and reloads the Test → Deploy target without showing selectors on other gates", async () => {
     const user = userEvent.setup();
-    const { api } = makeInMemoryAPI();
+    const target = {
+      id: "target-prod",
+      name: "Production",
+      target_type: "ssh" as const,
+      config: {},
+      instructions: "",
+      require_confirmation: true,
+      allowed_secrets: [],
+      default_repository: "",
+      created_at: "2026-12-12T00:00:00Z",
+      updated_at: "2026-12-12T00:00:00Z",
+    };
+    const { api } = makeInMemoryAPI([], { deployTargets: [target] });
+
+    const app = render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^projects$/i }));
+    const projectsPanel = await screen.findByRole("region", { name: /projects/i });
+
+    await user.type(within(projectsPanel).getByLabelText(/project name/i), "Deployments");
+    await user.click(within(projectsPanel).getByRole("button", { name: /create project/i }));
+
+    const testDeployTarget = await within(projectsPanel).findByLabelText(
+      /deployments test → deploy deploy target/i,
+    );
+    expect(within(projectsPanel).queryByLabelText(/deployments draft → design deploy target/i)).not.toBeInTheDocument();
+    expect(within(projectsPanel).queryByLabelText(/deployments design → implement deploy target/i)).not.toBeInTheDocument();
+    expect(within(projectsPanel).queryByLabelText(/deployments implement → test deploy target/i)).not.toBeInTheDocument();
+    expect(within(projectsPanel).queryByLabelText(/deployments deploy → done deploy target/i)).not.toBeInTheDocument();
+    expect(within(testDeployTarget).getByRole("option", { name: "None" })).toHaveValue("");
+    expect(within(testDeployTarget).getByRole("option", { name: "Production" })).toHaveValue("target-prod");
+
+    await user.selectOptions(testDeployTarget, "target-prod");
+    await user.click(within(projectsPanel).getByRole("button", { name: /save transition gates/i }));
+    expect(await within(projectsPanel).findByText(/transition gates saved/i)).toBeInTheDocument();
+    expect((await api.listProjects())[0].transition_gates?.test?.deploy_target_id).toBe("target-prod");
+
+    app.unmount();
+    render(<App api={api} />);
+    await screen.findByRole("region", { name: "Draft" });
+    await user.click(screen.getByRole("button", { name: /^projects$/i }));
+    const reloadedPanel = await screen.findByRole("region", { name: /projects/i });
+    expect(await within(reloadedPanel).findByLabelText(/deployments test → deploy deploy target/i)).toHaveValue("target-prod");
+  });
+
+  it("creates, edits, and deletes Deploy Targets from Settings", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI([], { vaultSecrets: ["deploy-key"] });
     render(<App api={api} />);
     await screen.findByRole("region", { name: "Draft" });
     await user.click(screen.getByRole("button", { name: /^settings$/i }));
     const settings = await screen.findByRole("region", { name: /settings/i });
-    expect(screen.queryByRole("tab", { name: /deploy targets/i })).not.toBeInTheDocument();
-    expect(within(settings).queryByLabelText(/deploy target/i)).not.toBeInTheDocument();
+    const targetsTab = within(settings).getByRole("tab", { name: /deploy targets/i });
+    expect(targetsTab).toBeInTheDocument();
+
+    await user.click(targetsTab);
+    await user.type(screen.getByLabelText(/target name/i), "Staging deploy");
+    await user.selectOptions(screen.getByLabelText(/target type/i), "lightsail");
+    await user.type(screen.getByLabelText(/^host$/i), "10.0.0.5");
+    await user.type(screen.getByLabelText(/^user$/i), "ubuntu");
+    fireEvent.change(screen.getByLabelText(/additional target configuration/i), {
+      target: { value: '{"region":"eu-west-3"}' },
+    });
+    await user.type(screen.getByLabelText(/default repository/i), "https://example.test/repo");
+    await user.click(screen.getByLabelText(/deploy-key/i));
+    expect(screen.getByLabelText(/require human confirmation/i)).toBeChecked();
+    await user.click(screen.getByRole("button", { name: /create target/i }));
+    expect(await screen.findByText("Staging deploy")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /edit deploy target staging deploy/i }));
+    expect(screen.getByLabelText(/deploy-key/i)).toBeChecked();
+    expect(screen.getByLabelText(/^host$/i)).toHaveValue("10.0.0.5");
+    expect(screen.getByLabelText(/require human confirmation/i)).toBeChecked();
+    const targetName = screen.getByLabelText(/target name/i);
+    await user.clear(targetName);
+    await user.type(targetName, "Production deploy");
+    await user.click(screen.getByLabelText(/require human confirmation/i));
+    await user.click(screen.getByRole("button", { name: /update target/i }));
+    expect(await screen.findByText("Production deploy")).toBeInTheDocument();
+    expect(screen.getByText(/auto-confirm/)).toBeInTheDocument();
+    expect(screen.queryByText("Staging deploy")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: /delete deploy target production deploy/i }));
+    expect(screen.queryByText("Production deploy")).not.toBeInTheDocument();
   });
 
   it("renders a bottom-right Scroll to top button that smoothly scrolls to top", async () => {

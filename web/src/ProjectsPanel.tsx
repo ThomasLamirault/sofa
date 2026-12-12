@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { FolderKanban, GitBranch, KeyRound, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
 import type {
   AgentProfile,
+  DeployTarget,
   Project,
   ProjectDeploymentConfig,
   SofaAPI,
@@ -60,6 +61,7 @@ function defaultGate(): TransitionGate {
     fallback_stage: "draft",
     confidence_threshold: 0.75,
     criteria: "",
+    deploy_target_id: null,
   };
 }
 
@@ -74,6 +76,7 @@ function buildGateMap(proj: Project): Record<string, TransitionGate> {
           fallback_stage: existing.fallback_stage || "draft",
           confidence_threshold: existing.confidence_threshold || 0.75,
           criteria: existing.criteria ?? "",
+          deploy_target_id: b.from === "test" ? existing.deploy_target_id ?? null : null,
         }
       : defaultGate();
   }
@@ -88,6 +91,7 @@ export function ProjectsPanel({
 }: ProjectsPanelProps) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
+  const [deployTargets, setDeployTargets] = useState<DeployTarget[]>([]);
   const [secrets, setSecrets] = useState<string[]>([]);
   const [repositoriesRoot, setRepositoriesRoot] = useState("");
   const [settingsSaved, setSettingsSaved] = useState(false);
@@ -119,13 +123,15 @@ export function ProjectsPanel({
 
   const loadAll = useCallback(async () => {
     try {
-      const [projs, cfg, profiles] = await Promise.all([
+      const [projs, cfg, profiles, targets] = await Promise.all([
         api.listProjects(),
         api.getSettings(),
         api.listAgentProfiles(),
+        api.listDeployTargets(),
       ]);
       setProjects(projs);
       setAgentProfiles(profiles);
+      setDeployTargets(targets);
       setRepositoriesRoot(cfg.repositories_root ?? "");
       if (vaultUnlocked) {
         setSecrets(await api.listSecrets());
@@ -291,6 +297,7 @@ export function ProjectsPanel({
         fallback_stage: g.fallback_stage || "draft",
         confidence_threshold: Number(g.confidence_threshold) || 0.75,
         criteria: g.criteria ?? "",
+        ...(b.from === "test" ? { deploy_target_id: g.deploy_target_id || null } : {}),
       };
     }
     try {
@@ -604,6 +611,29 @@ export function ProjectsPanel({
                               <option value="laya">Laya (ONNX System 1)</option>
                               <option value="agent_profile">Agent Profile (LLM)</option>
                             </select>
+
+                            {b.from === "test" && (
+                              <label className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                                Deploy Target
+                                <select
+                                  aria-label={`${proj.name} ${b.label} deploy target`}
+                                  value={g.deploy_target_id ?? ""}
+                                  onChange={(e) =>
+                                    updateGateDraft(proj.id, b.from, {
+                                      deploy_target_id: e.target.value || null,
+                                    })
+                                  }
+                                  className="rounded border border-slate-700 bg-slate-900 px-2 py-1 text-xs text-white"
+                                >
+                                  <option value="">None</option>
+                                  {deployTargets.map((target) => (
+                                    <option key={target.id} value={target.id}>
+                                      {target.name}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            )}
 
                             {g.mode === "agent_profile" && (
                               <select
