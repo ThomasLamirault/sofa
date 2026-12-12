@@ -2,8 +2,10 @@ package board
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var (
@@ -307,6 +309,9 @@ func (in *DeployTargetInput) NormalizeAndValidate() error {
 	if in.Config == nil {
 		in.Config = map[string]any{}
 	}
+	if err := ValidateDeploymentConfig(in.Config); err != nil {
+		return err
+	}
 	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
 	in.DefaultRepository = strings.TrimSpace(in.DefaultRepository)
 	return nil
@@ -433,6 +438,9 @@ func (c *ProjectDeploymentConfig) NormalizeAndValidate() error {
 	if c.Config == nil {
 		c.Config = map[string]any{}
 	}
+	if err := ValidateDeploymentConfig(c.Config); err != nil {
+		return err
+	}
 	c.Instructions = strings.TrimSpace(c.Instructions)
 	c.AllowedSecrets = normalizeTags(c.AllowedSecrets)
 	if c.RequireConfirmation == nil {
@@ -440,6 +448,143 @@ func (c *ProjectDeploymentConfig) NormalizeAndValidate() error {
 		c.RequireConfirmation = &required
 	}
 	return nil
+}
+
+// ValidateDeploymentConfig rejects secret-like keys and embedded credential values
+// inside deployment connection configs (including nested objects and arrays) while
+// permitting legitimate non-secret settings such as author, auth_method, max_tokens,
+// and secret_name.
+func ValidateDeploymentConfig(config map[string]any) error {
+	for k, v := range config {
+		if isSecretConfigKey(k) {
+			return ErrInvalidInput
+		}
+		if err := validateConfigValue(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateConfigValue(v any) error {
+	switch val := v.(type) {
+	case string:
+		if looksLikeEmbeddedSecret(val) {
+			return ErrInvalidInput
+		}
+		return nil
+	case map[string]any:
+		return ValidateDeploymentConfig(val)
+	case []any:
+		for _, item := range val {
+			if err := validateConfigValue(item); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []string:
+		for _, item := range val {
+			if looksLikeEmbeddedSecret(item) {
+				return ErrInvalidInput
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func isSecretConfigKey(key string) bool {
+	words := splitKeyWords(key)
+	if len(words) == 0 {
+		return false
+	}
+	joined := strings.Join(words, "_")
+	switch joined {
+	case "password", "passwd", "pwd", "passphrase", "pass",
+		"secret", "token", "bearer", "authorization",
+		"credential", "credentials", "apikey", "api_key",
+		"privatekey", "private_key", "sshkey", "ssh_key",
+		"accesskey", "access_key", "secretkey", "secret_key",
+		"clientsecret", "client_secret", "signingsecret", "signing_secret",
+		"authtoken", "auth_token", "accesstoken", "access_token",
+		"refreshtoken", "refresh_token", "idtoken", "id_token",
+		"sessiontoken", "session_token", "apitoken", "api_token",
+		"bearertoken", "bearer_token":
+		return true
+	}
+
+	last := words[len(words)-1]
+	switch last {
+	case "password", "passwd", "pwd", "passphrase", "secret", "token", "bearer", "credential", "credentials", "authorization":
+		return true
+	case "pass":
+		return len(words) >= 2
+	case "key":
+		if len(words) >= 2 {
+			switch words[len(words)-2] {
+			case "api", "private", "ssh", "access", "secret", "signing", "auth", "master", "encryption":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitKeyWords(key string) []string {
+	var words []string
+	var cur []rune
+	runes := []rune(strings.TrimSpace(key))
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if i > 0 && unicode.IsUpper(r) && len(cur) > 0 {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
+}
+
+func looksLikeEmbeddedSecret(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "-----begin ") {
+		return true
+	}
+	for _, prefix := range []string{"ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "sk-", "aiza", "ya29."} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(strings.ToUpper(trimmed), "AKIA") && len(trimmed) >= 16 {
+		return true
+	}
+	if strings.HasPrefix(lower, "bearer ") || strings.Contains(lower, "password=") || strings.Contains(lower, "token=") {
+		return true
+	}
+	if parsed, err := url.Parse(trimmed); err == nil && parsed.Scheme != "" && parsed.User != nil {
+		if _, hasPass := parsed.User.Password(); hasPass {
+			return true
+		}
+	}
+	return false
 }
 
 type Project struct {
@@ -456,12 +601,11 @@ type Project struct {
 }
 
 type ProjectInput struct {
-	Name                  string                   `json:"name"`
-	Description           string                   `json:"description"`
-	Repository            string                   `json:"repository"`
-	DefaultDeployTargetID *string                  `json:"default_deploy_target_id"`
-	DeploymentConfig      *ProjectDeploymentConfig `json:"deployment_config"`
-	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
+	Name             string                   `json:"name"`
+	Description      string                   `json:"description"`
+	Repository       string                   `json:"repository"`
+	DeploymentConfig *ProjectDeploymentConfig `json:"deployment_config"`
+	TransitionGates  map[Stage]TransitionGate `json:"transition_gates"`
 }
 
 func (in *ProjectInput) NormalizeAndValidate() error {
@@ -470,9 +614,6 @@ func (in *ProjectInput) NormalizeAndValidate() error {
 	in.Repository = strings.TrimSpace(in.Repository)
 	if in.Name == "" {
 		return ErrInvalidInput
-	}
-	if in.DefaultDeployTargetID != nil && strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
-		in.DefaultDeployTargetID = nil
 	}
 	if err := in.DeploymentConfig.NormalizeAndValidate(); err != nil {
 		return err
@@ -486,14 +627,12 @@ func (in *ProjectInput) NormalizeAndValidate() error {
 }
 
 type UpdateProjectInput struct {
-	Name                  *string                   `json:"name"`
-	Description           *string                   `json:"description"`
-	Repository            *string                   `json:"repository"`
-	DefaultDeployTargetID *string                   `json:"default_deploy_target_id"`
-	ClearDeployTarget     bool                      `json:"clear_deploy_target"`
-	DeploymentConfig      *ProjectDeploymentConfig  `json:"deployment_config"`
-	ClearDeployment       bool                      `json:"clear_deployment"`
-	TransitionGates       *map[Stage]TransitionGate `json:"transition_gates"`
+	Name             *string                   `json:"name"`
+	Description      *string                   `json:"description"`
+	Repository       *string                   `json:"repository"`
+	DeploymentConfig *ProjectDeploymentConfig  `json:"deployment_config"`
+	ClearDeployment  bool                      `json:"clear_deployment"`
+	TransitionGates  *map[Stage]TransitionGate `json:"transition_gates"`
 }
 
 func SanitizeEnvName(name string) string {

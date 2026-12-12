@@ -46,10 +46,10 @@ func (s *Store) CreateProject(ctx context.Context, in board.ProjectInput) (board
 	}
 	gatesRaw, _ := json.Marshal(in.TransitionGates)
 	row := s.pool.QueryRow(ctx,
-		`INSERT INTO projects (name, description, repository, default_deploy_target_id, deployment_config, transition_gates)
-		 VALUES ($1, $2, $3, $4, $5, $6)
+		`INSERT INTO projects (name, description, repository, deployment_config, transition_gates)
+		 VALUES ($1, $2, $3, $4, $5)
 		 RETURNING id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at`,
-		in.Name, in.Description, in.Repository, in.DefaultDeployTargetID, in.DeploymentConfig, gatesRaw,
+		in.Name, in.Description, in.Repository, in.DeploymentConfig, gatesRaw,
 	)
 	return scanProject(row)
 }
@@ -90,12 +90,11 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 		return board.Project{}, err
 	}
 	merged := board.ProjectInput{
-		Name:                  cur.Name,
-		Description:           cur.Description,
-		Repository:            cur.Repository,
-		DefaultDeployTargetID: cur.DefaultDeployTargetID,
-		DeploymentConfig:      cur.DeploymentConfig,
-		TransitionGates:       cur.TransitionGates,
+		Name:             cur.Name,
+		Description:      cur.Description,
+		Repository:       cur.Repository,
+		DeploymentConfig: cur.DeploymentConfig,
+		TransitionGates:  cur.TransitionGates,
 	}
 	if in.Name != nil {
 		merged.Name = *in.Name
@@ -105,15 +104,6 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 	}
 	if in.Repository != nil {
 		merged.Repository = *in.Repository
-	}
-	if in.ClearDeployTarget {
-		merged.DefaultDeployTargetID = nil
-	} else if in.DefaultDeployTargetID != nil {
-		if strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
-			merged.DefaultDeployTargetID = nil
-		} else {
-			merged.DefaultDeployTargetID = in.DefaultDeployTargetID
-		}
 	}
 	if in.ClearDeployment {
 		merged.DeploymentConfig = nil
@@ -129,10 +119,10 @@ func (s *Store) UpdateProject(ctx context.Context, id string, in board.UpdatePro
 	gatesRaw, _ := json.Marshal(merged.TransitionGates)
 	row := s.pool.QueryRow(ctx,
 		`UPDATE projects
-		 SET name = $2, description = $3, repository = $4, default_deploy_target_id = $5, deployment_config = $6, transition_gates = $7, updated_at = now()
+		 SET name = $2, description = $3, repository = $4, deployment_config = $5, transition_gates = $6, updated_at = now()
 		 WHERE id = $1
 		 RETURNING id, name, description, repository, default_deploy_target_id, deployment_config, variable_names, transition_gates, created_at, updated_at`,
-		id, merged.Name, merged.Description, merged.Repository, merged.DefaultDeployTargetID, merged.DeploymentConfig, gatesRaw,
+		id, merged.Name, merged.Description, merged.Repository, merged.DeploymentConfig, gatesRaw,
 	)
 	return scanProject(row)
 }
