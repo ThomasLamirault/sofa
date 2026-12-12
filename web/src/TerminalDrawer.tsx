@@ -1,25 +1,44 @@
 import { useEffect, useRef, useState } from "react";
 import "@xterm/xterm/css/xterm.css";
-import { RefreshCw, RotateCcw, Send, Terminal as TerminalIcon, X } from "lucide-react";
-import type { Artifact, TerminalConnection, TerminalTransport, Ticket } from "./types";
+import { Play, RefreshCw, RotateCcw, Send, ShieldCheck, Terminal as TerminalIcon, X } from "lucide-react";
+import type {
+  Artifact,
+  FactoryManagerState,
+  TerminalConnection,
+  TerminalTransport,
+  Ticket,
+} from "./types";
 
 interface TerminalDrawerProps {
-  ticket: Ticket;
+  ticket?: Ticket;
+  managerState?: FactoryManagerState;
   runId?: string;
+  scrollNonce?: number;
   artifacts?: Artifact[];
   transport: TerminalTransport;
-  onRerun: (ticket: Ticket) => Promise<void>;
+  onRerun?: (ticket: Ticket) => Promise<void>;
+  onTriggerManagerRun?: () => Promise<void>;
+  onSwitchToManager?: () => void;
   onClose: () => void;
 }
 
 export function TerminalDrawer({
   ticket,
+  managerState,
   runId = "",
+  scrollNonce = 0,
   artifacts = [],
   transport,
   onRerun,
+  onTriggerManagerRun,
+  onSwitchToManager,
   onClose,
 }: TerminalDrawerProps) {
+  const isManagerMode = !ticket && !!managerState;
+  const targetKey = isManagerMode ? "__factory_manager__" : ticket?.id ?? "";
+  const effectiveRunId = isManagerMode ? (managerState?.active_run_id ?? managerState?.runs[0]?.id ?? "") : runId;
+
+  const sectionRef = useRef<HTMLElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const connRef = useRef<TerminalConnection | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
@@ -29,10 +48,20 @@ export function TerminalDrawer({
   const [activeTab, setActiveTab] = useState<string>("terminal");
   const [heightPx, setHeightPx] = useState(288);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [approvalPending, setApprovalPending] = useState(false);
+  const [approvalError, setApprovalError] = useState("");
 
   useEffect(() => {
     setActiveTab("terminal");
-  }, [ticket.id]);
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (!targetKey) return;
+    const raf = window.requestAnimationFrame(() => {
+      sectionRef.current?.scrollIntoView?.({ behavior: "smooth", block: "end" });
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [targetKey, scrollNonce]);
 
   useEffect(() => {
     if (activeTab !== "terminal") return;
@@ -43,6 +72,7 @@ export function TerminalDrawer({
   }, [activeTab, heightPx]);
 
   useEffect(() => {
+    if (!targetKey) return;
     setLogText("");
     setXtermReady(false);
     let cancelled = false;
@@ -50,14 +80,20 @@ export function TerminalDrawer({
     let resizeObserver: ResizeObserver | null = null;
     const pendingChunks: string[] = [];
 
-    const conn = transport.connect(ticket.id, (chunk) => {
+    const onChunk = (chunk: string) => {
       setLogText((prev) => (prev + chunk).slice(-65536));
       if (term) {
         term.write(chunk);
       } else {
         pendingChunks.push(chunk);
       }
-    });
+    };
+
+    const conn = isManagerMode
+      ? (transport.connectManager
+          ? transport.connectManager(onChunk)
+          : transport.connect("__factory_manager__", onChunk))
+      : transport.connect(ticket!.id, onChunk);
     connRef.current = conn;
 
     // Lazy-load xterm.js in real browser environments (skip cleanly in jsdom)
@@ -123,7 +159,7 @@ export function TerminalDrawer({
       conn.close();
       connRef.current = null;
     };
-  }, [ticket.id, ticket.stage, runId, reconnectNonce, transport]);
+  }, [targetKey, isManagerMode, ticket?.stage, effectiveRunId, reconnectNonce, transport]);
 
   const handleResizeStart = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -141,6 +177,24 @@ export function TerminalDrawer({
     window.addEventListener("mouseup", onUp);
   };
 
+  const approveDeployment = async () => {
+    if (!runId || approvalPending) return;
+    setApprovalPending(true);
+    setApprovalError("");
+    try {
+      const response = await fetch(`/api/runs/${encodeURIComponent(runId)}/confirmation`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved: true }),
+      });
+      if (!response.ok) throw new Error(await response.text() || `HTTP ${response.status}`);
+    } catch (error) {
+      setApprovalError(error instanceof Error ? error.message : "Unable to approve deployment");
+    } finally {
+      setApprovalPending(false);
+    }
+  };
+
   const handleSend = (e: React.FormEvent) => {
     e.preventDefault();
     if (!lineInput) return;
@@ -155,11 +209,13 @@ export function TerminalDrawer({
       latestByKind.set(art.kind, art);
     }
   }
+  const latestManagerReport = isManagerMode ? managerState?.runs[0]?.audit_report : undefined;
   const artifactTabs = Array.from(latestByKind.values());
-  const selectedArtifact = activeTab !== "terminal" ? latestByKind.get(activeTab) : undefined;
+  const selectedArtifact = activeTab !== "terminal" && activeTab !== "audit-report" ? latestByKind.get(activeTab) : undefined;
 
   return (
     <section
+      ref={sectionRef}
       aria-label="Interactive Terminal"
       style={{ height: `${heightPx}px` }}
       className="flex flex-col border-t border-slate-800 bg-slate-950"
@@ -173,14 +229,29 @@ export function TerminalDrawer({
       />
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900/80 px-4 py-1.5">
         <div className="flex flex-wrap items-center gap-2 text-xs">
-          <TerminalIcon className="h-4 w-4 text-indigo-400" />
-          <span className="font-semibold text-white">{ticket.title}</span>
-          <span className="rounded bg-slate-800 px-1.5 py-0.5 uppercase text-slate-300">
-            {ticket.stage}
-          </span>
-          <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-indigo-300">
-            {ticket.execution_status}
-          </span>
+          {isManagerMode ? (
+            <>
+              <ShieldCheck className="h-4 w-4 text-indigo-400" />
+              <span className="font-semibold text-white">Factory Manager</span>
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 uppercase text-slate-300">
+                supervisor
+              </span>
+              <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-indigo-300">
+                {managerState?.status ?? "idle"}
+              </span>
+            </>
+          ) : (
+            <>
+              <TerminalIcon className="h-4 w-4 text-indigo-400" />
+              <span className="font-semibold text-white">{ticket?.title}</span>
+              <span className="rounded bg-slate-800 px-1.5 py-0.5 uppercase text-slate-300">
+                {ticket?.stage}
+              </span>
+              <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 font-mono text-indigo-300">
+                {ticket?.execution_status}
+              </span>
+            </>
+          )}
           <div className="ml-2 flex items-center gap-1">
             <button
               type="button"
@@ -193,6 +264,19 @@ export function TerminalDrawer({
             >
               PTY
             </button>
+            {isManagerMode && latestManagerReport && (
+              <button
+                type="button"
+                onClick={() => setActiveTab("audit-report")}
+                className={`rounded px-2 py-0.5 text-[11px] ${
+                  activeTab === "audit-report"
+                    ? "bg-indigo-600 text-white"
+                    : "bg-slate-800 text-slate-300 hover:bg-slate-700"
+                }`}
+              >
+                audit-report.md
+              </button>
+            )}
             {artifactTabs.map((art) => (
               <button
                 key={art.kind}
@@ -210,6 +294,16 @@ export function TerminalDrawer({
           </div>
         </div>
         <div className="flex items-center gap-2">
+          {!isManagerMode && onSwitchToManager && (
+            <button
+              type="button"
+              onClick={onSwitchToManager}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-medium text-indigo-300 hover:bg-slate-700 hover:text-white"
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+              Factory Manager
+            </button>
+          )}
           <button
             type="button"
             title="Reconnect terminal stream"
@@ -219,7 +313,17 @@ export function TerminalDrawer({
             <RefreshCw className="h-3.5 w-3.5" />
             Reconnect
           </button>
-          {ticket.stage !== "draft" && (
+          {isManagerMode && onTriggerManagerRun && (
+            <button
+              type="button"
+              onClick={() => void onTriggerManagerRun()}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 text-xs font-medium text-slate-200 hover:bg-slate-700"
+            >
+              <Play className="h-3.5 w-3.5" />
+              Run check now
+            </button>
+          )}
+          {!isManagerMode && ticket && ticket.stage !== "draft" && onRerun && (
             <button
               type="button"
               onClick={() => void onRerun(ticket)}
@@ -250,6 +354,11 @@ export function TerminalDrawer({
             {logText || "[SoFa] Connected. Waiting for agent output..."}
           </pre>
         )}
+        {activeTab === "audit-report" && latestManagerReport && (
+          <pre className="h-full w-full overflow-y-auto p-3 font-mono text-xs text-slate-200 whitespace-pre-wrap">
+            {latestManagerReport}
+          </pre>
+        )}
         {selectedArtifact && (
           <pre className="h-full w-full overflow-y-auto p-3 font-mono text-xs text-slate-200 whitespace-pre-wrap">
             {selectedArtifact.content}
@@ -257,6 +366,22 @@ export function TerminalDrawer({
         )}
       </div>
 
+      {ticket && ticket.stage === "deploy" && ticket.execution_status === "waiting_input" && runId && (
+        <div className="flex items-center justify-between gap-3 border-t border-amber-500/30 bg-amber-500/10 px-3 py-2">
+          <div className="text-xs text-amber-100">
+            <strong>Deployment approval required.</strong> The Deploy agent has not started yet.
+            {approvalError && <p role="alert" className="mt-1 text-rose-300">{approvalError}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={() => void approveDeployment()}
+            disabled={approvalPending}
+            className="shrink-0 rounded-md bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+          >
+            {approvalPending ? "Approving…" : "Approve deployment"}
+          </button>
+        </div>
+      )}
       {activeTab === "terminal" && (
         <form
           onSubmit={handleSend}

@@ -1,6 +1,6 @@
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import App from "./App";
 import type {
   AgentProfile,
@@ -10,8 +10,7 @@ import type {
   BoardFilter,
   Column,
   CreateTicketInput,
-  DeployTarget,
-  DeployTargetInput,
+  ExecutionStatus,
   Skill,
   SkillLibrary,
   SofaAPI,
@@ -30,7 +29,6 @@ function makeInMemoryAPI(
   opts?: {
     vaultStatus?: VaultStatus;
     discoveredSkills?: Skill[];
-    deployTargets?: DeployTarget[];
     artifacts?: Artifact[];
     decisions?: import("./types").GateDecision[];
   },
@@ -51,7 +49,6 @@ function makeInMemoryAPI(
   const libraries: SkillLibrary[] = [];
   const discoveredSkills: Skill[] = opts?.discoveredSkills ?? [];
   const profiles: AgentProfile[] = [];
-  const targets: DeployTarget[] = opts?.deployTargets ? [...opts.deployTargets] : [];
   const artifacts: Artifact[] = opts?.artifacts ? [...opts.artifacts] : [];
   const projects: import("./types").Project[] = [];
 
@@ -126,8 +123,6 @@ function makeInMemoryAPI(
       if (input.priority !== undefined) found.priority = input.priority;
       if (input.tags !== undefined) found.tags = [...input.tags];
       if (input.repository !== undefined) found.repository = input.repository;
-      if (input.clear_deploy_target) found.deploy_target_id = null;
-      else if (input.deploy_target_id !== undefined) found.deploy_target_id = input.deploy_target_id;
       return { ...found };
     },
     async moveTicket(id: string, stage: Stage): Promise<Ticket> {
@@ -233,29 +228,12 @@ function makeInMemoryAPI(
     async updateAgentProfile(id: string, input: UpdateAgentProfileInput): Promise<AgentProfile> {
       const found = profiles.find((p) => p.id === id);
       if (!found) throw new Error("not found");
-      const { clear_deploy_target, ...rest } = input;
-      Object.assign(found, rest);
-      if (clear_deploy_target) {
-        found.deploy_target_id = null;
-      }
+      Object.assign(found, input);
       return { ...found };
     },
     async deleteAgentProfile(id: string): Promise<void> {
       const idx = profiles.findIndex((p) => p.id === id);
       if (idx >= 0) profiles.splice(idx, 1);
-    },
-
-    async listDeployTargets(): Promise<DeployTarget[]> {
-      return targets.map((t) => ({ ...t }));
-    },
-    async createDeployTarget(input: DeployTargetInput): Promise<DeployTarget> {
-      const dt: DeployTarget = { ...input, id: `dt-${targets.length + 1}` };
-      targets.push(dt);
-      return dt;
-    },
-    async deleteDeployTarget(id: string): Promise<void> {
-      const idx = targets.findIndex((t) => t.id === id);
-      if (idx >= 0) targets.splice(idx, 1);
     },
 
     async updateColumn(id: string, input: UpdateColumnInput): Promise<Column> {
@@ -285,7 +263,7 @@ function makeInMemoryAPI(
         name: input.name,
         description: input.description,
         repository: input.repository,
-        default_deploy_target_id: input.default_deploy_target_id ?? null,
+        deployment_config: input.deployment_config ?? null,
         variable_names: [],
       };
       projects.push(p);
@@ -297,8 +275,8 @@ function makeInMemoryAPI(
       if (input.name !== undefined) found.name = input.name;
       if (input.description !== undefined) found.description = input.description;
       if (input.repository !== undefined) found.repository = input.repository;
-      if (input.clear_deploy_target) found.default_deploy_target_id = null;
-      else if (input.default_deploy_target_id !== undefined) found.default_deploy_target_id = input.default_deploy_target_id;
+      if (input.clear_deployment) found.deployment_config = null;
+      else if (input.deployment_config !== undefined) found.deployment_config = input.deployment_config;
       if (input.transition_gates !== undefined) found.transition_gates = input.transition_gates;
       return { ...found, variable_names: [...found.variable_names] };
     },
@@ -467,7 +445,7 @@ describe("SoFa Kanban Board", () => {
     expect(await within(draftCol).findByText("Arrived via SSE")).toBeInTheDocument();
   });
 
-  it("unseals Vault, saves a secret, creates an Agent Profile with skills, assigns it to Design, and creates a Deploy Target", async () => {
+  it("unseals Vault, saves a secret, creates an Agent Profile with skills, and assigns it to Design", async () => {
     const user = userEvent.setup();
     const { api } = makeInMemoryAPI([], {
       vaultStatus: { initialized: true, sealed: true, authenticated: false },
@@ -529,12 +507,7 @@ describe("SoFa Kanban Board", () => {
     const designSelect = await screen.findByLabelText(/design agent profile/i);
     await user.selectOptions(designSelect, "prof-1");
 
-    // Deploy Targets tab: create prod-lightsail
-    await user.click(screen.getByRole("tab", { name: /deploy targets/i }));
-    await user.type(screen.getByLabelText(/target name/i), "prod-lightsail");
-    await user.selectOptions(screen.getByLabelText(/target type/i), "lightsail");
-    await user.click(screen.getByRole("button", { name: /create target/i }));
-    expect(await screen.findByText("prod-lightsail")).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /deploy targets/i })).not.toBeInTheDocument();
 
     // Return to Board and verify Design column shows assigned profile name
     await user.click(screen.getByRole("button", { name: /back to board/i }));
@@ -598,10 +571,11 @@ describe("SoFa Kanban Board", () => {
 
     // Trigger Rerun
     await user.click(within(termDrawer).getByRole("button", { name: /rerun/i }));
-    expect(await within(designCol).findByText(/running/i)).toBeInTheDocument();
+    expect(await within(designCol).findByText(/^running$/i)).toBeInTheDocument();
+    expect(within(designCol).getByText("1 running")).toBeInTheDocument();
   });
 
-  it("displays coverage badges and Draft PR link, assigns Deploy Target, and shows artifacts in Details and Archive", async () => {
+  it("displays coverage badges and Draft PR link and shows artifacts in Details and Archive", async () => {
     const user = userEvent.setup();
     const now = "2026-11-28T10:00:00Z";
     const { api } = makeInMemoryAPI(
@@ -632,18 +606,6 @@ describe("SoFa Kanban Board", () => {
         },
       ],
       {
-        deployTargets: [
-          {
-            id: "dt-prod",
-            name: "prod-lightsail",
-            target_type: "lightsail",
-            config: { host: "203.0.113.10" },
-            instructions: "Deploy binary",
-            require_confirmation: true,
-            allowed_secrets: [],
-            default_repository: "",
-          },
-        ],
         artifacts: [
           {
             id: "art-1",
@@ -680,11 +642,10 @@ describe("SoFa Kanban Board", () => {
       "https://github.com/ThomasLamirault/sofa/pull/12",
     );
 
-    // Open Ticket Details -> assign Deploy Target & inspect Artifacts
+    // Open Ticket Details and inspect Artifacts; no target selector is shown on tickets.
     await user.click(within(doneCol).getByText("Release billing v2"));
     const dialog = await screen.findByRole("dialog", { name: /ticket details/i });
-    await user.selectOptions(within(dialog).getByLabelText(/deploy target/i), "dt-prod");
-    await user.click(within(dialog).getByRole("button", { name: /save changes/i }));
+    expect(within(dialog).queryByLabelText(/deploy target/i)).not.toBeInTheDocument();
 
     expect(await within(dialog).findByText("final-report.md")).toBeInTheDocument();
     expect(within(dialog).getByText(/idempotent webhook handler/i)).toBeInTheDocument();
@@ -719,9 +680,17 @@ describe("SoFa Kanban Board", () => {
     await user.type(within(projectsPanel).getByLabelText(/project name/i), "SoFa App");
     await user.type(within(projectsPanel).getByLabelText(/project repository/i), "~/Workspaces/WorkspaceDev/sofa");
     await user.type(within(projectsPanel).getByLabelText(/project description/i), "Main software factory app");
+    await user.click(within(projectsPanel).getByLabelText(/configure deployment for this project/i));
+    await user.selectOptions(within(projectsPanel).getByLabelText(/deployment type/i), "lightsail");
+    await user.type(within(projectsPanel).getByLabelText(/^host$/i), "203.0.113.10");
+    await user.type(within(projectsPanel).getByLabelText(/^user$/i), "deploy");
+    await user.type(within(projectsPanel).getByLabelText(/build & deploy instructions/i), "Deploy using compose");
     await user.click(within(projectsPanel).getByRole("button", { name: /create project/i }));
 
     expect(await within(projectsPanel).findByText("SoFa App")).toBeInTheDocument();
+    expect((await api.listProjects())[0].deployment_config?.target_type).toBe("lightsail");
+    expect(within(projectsPanel).getByText("lightsail")).toBeInTheDocument();
+    expect(within(projectsPanel).getByText(/confirmation required/i)).toBeInTheDocument();
 
     // Add a Vault variable to the Project
     await user.type(within(projectsPanel).getByLabelText(/variable name/i), "STAGING_API_KEY");
@@ -755,45 +724,74 @@ describe("SoFa Kanban Board", () => {
     expect(within(draftCol).getByText("SoFa App")).toBeInTheDocument();
   });
 
-  it("assigns and updates a Deploy Target on an Agent Profile in Settings", async () => {
+  it("does not expose deploy target selectors on agent profiles", async () => {
     const user = userEvent.setup();
-    const { api } = makeInMemoryAPI([], {
-      deployTargets: [
-        {
-          id: "dt-prod",
-          name: "prod-lightsail",
-          target_type: "lightsail",
-          config: { host: "203.0.113.10" },
-          instructions: "Deploy via compose",
-          require_confirmation: true,
-          allowed_secrets: [],
-          default_repository: "",
-        },
-      ],
-    });
-
+    const { api } = makeInMemoryAPI();
     render(<App api={api} />);
     await screen.findByRole("region", { name: "Draft" });
-
     await user.click(screen.getByRole("button", { name: /^settings$/i }));
     const settings = await screen.findByRole("region", { name: /settings/i });
+    expect(screen.queryByRole("tab", { name: /deploy targets/i })).not.toBeInTheDocument();
+    expect(within(settings).queryByLabelText(/deploy target/i)).not.toBeInTheDocument();
+  });
 
-    await user.type(within(settings).getByLabelText(/profile name/i), "Copilot Deployer");
-    await user.type(within(settings).getByLabelText(/^provider$/i), "github-copilot");
-    await user.type(within(settings).getByLabelText(/^model$/i), "gpt-5-mini");
-    await user.selectOptions(within(settings).getByLabelText(/deploy target/i), "dt-prod");
-    await user.click(within(settings).getByRole("button", { name: /create profile/i }));
+  it("renders a bottom-right Scroll to top button that smoothly scrolls to top", async () => {
+    const user = userEvent.setup();
+    const { api } = makeInMemoryAPI();
+    const scrollTo = vi.fn();
+    const origScrollTo = window.scrollTo;
+    window.scrollTo = scrollTo;
+    try {
+      render(<App api={api} />);
+      await screen.findByRole("region", { name: "Draft" });
 
-    expect(await within(settings).findByText("Copilot Deployer")).toBeInTheDocument();
-    expect(within(settings).getByText(/deploy:\s*prod-lightsail/i)).toBeInTheDocument();
+      const btn = screen.getByRole("button", { name: /scroll to top/i });
+      expect(btn).toBeInTheDocument();
+      await user.click(btn);
+      expect(scrollTo).toHaveBeenCalledWith({ top: 0, behavior: "smooth" });
+    } finally {
+      window.scrollTo = origScrollTo;
+    }
+  });
 
-    // Edit profile and clear Deploy Target
-    await user.click(within(settings).getByRole("button", { name: /edit profile copilot deployer/i }));
-    expect(within(settings).getByLabelText(/deploy target/i)).toHaveValue("dt-prod");
-    await user.selectOptions(within(settings).getByLabelText(/deploy target/i), "");
-    await user.click(within(settings).getByRole("button", { name: /update profile/i }));
+  it("displays per-status ticket counts below each column title", async () => {
+    const now = "2026-12-12T10:00:00Z";
+    const mk = (id: string, stage: Stage, colId: string, status: ExecutionStatus): Ticket => ({
+      id,
+      board_id: "board-1",
+      column_id: colId,
+      stage,
+      title: `Ticket ${id}`,
+      description: "",
+      priority: "medium",
+      tags: [],
+      repository: "",
+      execution_status: status,
+      column_entered_at: now,
+      archived_at: null,
+      created_at: now,
+      updated_at: now,
+    });
+    const { api } = makeInMemoryAPI([
+      mk("t1", "implement", "col-implement", "running"),
+      mk("t2", "implement", "col-implement", "queued"),
+      mk("t3", "implement", "col-implement", "queued"),
+      mk("t4", "implement", "col-implement", "waiting_input"),
+      mk("t5", "implement", "col-implement", "failed"),
+      mk("t6", "draft", "col-draft", "idle"),
+    ]);
 
-    expect(await within(settings).findByText("Copilot Deployer")).toBeInTheDocument();
-    expect(within(settings).queryByText(/deploy:\s*prod-lightsail/i)).not.toBeInTheDocument();
+    render(<App api={api} />);
+    const implCol = await screen.findByRole("region", { name: "Implement" });
+    const implCounts = within(implCol).getByLabelText("Implement status counts");
+    expect(within(implCounts).getByText("1 running")).toBeInTheDocument();
+    expect(within(implCounts).getByText("1 waiting")).toBeInTheDocument();
+    expect(within(implCounts).getByText("2 queued")).toBeInTheDocument();
+    expect(within(implCounts).getByText("1 failed")).toBeInTheDocument();
+    expect(within(implCounts).queryByText(/ready/)).not.toBeInTheDocument();
+
+    const draftCol = screen.getByRole("region", { name: "Draft" });
+    const draftCounts = within(draftCol).getByLabelText("Draft status counts");
+    expect(within(draftCounts).getByText("1 idle")).toBeInTheDocument();
   });
 });

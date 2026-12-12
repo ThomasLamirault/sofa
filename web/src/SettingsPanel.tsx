@@ -3,7 +3,6 @@ import { KeyRound, Lock, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react
 import type {
   AgentProfile,
   Board,
-  DeployTarget,
   Skill,
   SkillLibrary,
   SofaAPI,
@@ -17,9 +16,11 @@ interface SettingsPanelProps {
   vaultStatus: VaultStatus | null;
   onRefreshBoard: () => Promise<void>;
   onRefreshVaultStatus: () => Promise<void>;
+  theme?: "dark" | "light";
+  onThemeChange?: (theme: "dark" | "light") => void;
 }
 
-type SettingsTab = "profiles" | "columns" | "targets" | "vault";
+type SettingsTab = "profiles" | "columns" | "manager" | "vault";
 
 export function SettingsPanel({
   api,
@@ -32,7 +33,6 @@ export function SettingsPanel({
   const [error, setError] = useState<string | null>(null);
 
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
-  const [targets, setTargets] = useState<DeployTarget[]>([]);
   const [libraries, setLibraries] = useState<SkillLibrary[]>([]);
   const [skills, setSkills] = useState<Skill[]>([]);
   const [secrets, setSecrets] = useState<string[]>([]);
@@ -63,30 +63,37 @@ export function SettingsPanel({
   const [skillFilter, setSkillFilter] = useState("");
   const [customSkillPath, setCustomSkillPath] = useState("");
   const [allowedSecrets, setAllowedSecrets] = useState<string[]>([]);
-  const [profileDeployTargetId, setProfileDeployTargetId] = useState("");
 
-  // Deploy Target form
-  const [targetName, setTargetName] = useState("");
-  const [targetType, setTargetType] = useState<DeployTarget["target_type"]>("ssh");
-  const [targetHost, setTargetHost] = useState("");
-  const [targetUser, setTargetUser] = useState("");
-  const [targetInstructions, setTargetInstructions] = useState("");
-  const [targetConfirm, setTargetConfirm] = useState(true);
-  const [targetDefaultRepository, setTargetDefaultRepository] = useState("");
-  const [targetSecrets, setTargetSecrets] = useState<string[]>([]);
+  // Factory Manager config form
+  const [mgrEnabled, setMgrEnabled] = useState(false);
+  const [mgrProfileId, setMgrProfileId] = useState("");
+  const [mgrIntervalSeconds, setMgrIntervalSeconds] = useState(1800);
+  const [mgrCheckOnDone, setMgrCheckOnDone] = useState(true);
+  const [mgrSystemPrompt, setMgrSystemPrompt] = useState("");
+  const [mgrSavedMsg, setMgrSavedMsg] = useState<string | null>(null);
 
   const loadAll = useCallback(async () => {
     try {
-      const [profs, dts, libs, sks] = await Promise.all([
+      const [profs, libs, sks] = await Promise.all([
         api.listAgentProfiles(),
-        api.listDeployTargets(),
         api.listSkillLibraries(),
         api.listSkills(),
       ]);
       setProfiles(profs);
-      setTargets(dts);
       setLibraries(libs);
       setSkills(sks);
+      if (api.getFactoryManager) {
+        try {
+          const mgr = await api.getFactoryManager();
+          setMgrEnabled(mgr.config.enabled);
+          setMgrProfileId(mgr.config.agent_profile_id ?? "");
+          setMgrIntervalSeconds(mgr.config.interval_seconds);
+          setMgrCheckOnDone(mgr.config.check_on_done);
+          setMgrSystemPrompt(mgr.config.system_prompt ?? "");
+        } catch {
+          // Ignore if Factory Manager endpoint unavailable
+        }
+      }
       if (vaultStatus?.initialized && !vaultStatus.sealed && vaultStatus.authenticated) {
         const secs = await api.listSecrets();
         setSecrets(secs);
@@ -186,7 +193,6 @@ export function SettingsPanel({
     setSkillFilter("");
     setCustomSkillPath("");
     setAllowedSecrets([]);
-    setProfileDeployTargetId("");
   };
 
   const handleAddCustomSkillPath = () => {
@@ -215,7 +221,6 @@ export function SettingsPanel({
     setSystemPrompt(p.system_prompt ?? "");
     setSelectedSkills([...p.selected_skills]);
     setAllowedSecrets([...p.allowed_secrets]);
-    setProfileDeployTargetId(p.deploy_target_id ?? "");
   };
 
   const handleSaveProfile = async (e: React.FormEvent) => {
@@ -232,14 +237,10 @@ export function SettingsPanel({
       system_prompt: systemPrompt,
       selected_skills: selectedSkills,
       allowed_secrets: allowedSecrets,
-      deploy_target_id: profileDeployTargetId || null,
     };
     try {
       if (editingProfileId) {
-        await api.updateAgentProfile(editingProfileId, {
-          ...payload,
-          clear_deploy_target: !profileDeployTargetId,
-        });
+        await api.updateAgentProfile(editingProfileId, payload);
       } else {
         await api.createAgentProfile(payload);
       }
@@ -251,34 +252,30 @@ export function SettingsPanel({
     }
   };
 
-  const handleCreateTarget = async (e: React.FormEvent) => {
+  const handleSaveManagerConfig = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!api.updateFactoryManagerConfig) return;
     try {
-      await api.createDeployTarget({
-        name: targetName,
-        target_type: targetType,
-        config: { host: targetHost, user: targetUser },
-        instructions: targetInstructions,
-        require_confirmation: targetConfirm,
-        allowed_secrets: targetSecrets,
-        default_repository: targetDefaultRepository,
+      setMgrSavedMsg(null);
+      await api.updateFactoryManagerConfig({
+        enabled: mgrEnabled,
+        agent_profile_id: mgrProfileId || undefined,
+        clear_profile: !mgrProfileId,
+        interval_seconds: mgrIntervalSeconds,
+        check_on_done: mgrCheckOnDone,
+        system_prompt: mgrSystemPrompt,
       });
-      setTargetName("");
-      setTargetHost("");
-      setTargetUser("");
-      setTargetInstructions("");
-      setTargetDefaultRepository("");
-      setTargetSecrets([]);
-      await loadAll();
+      setMgrSavedMsg("Factory Manager configuration saved.");
+      setError(null);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to create deploy target");
+      setError(err instanceof Error ? err.message : "Failed to save Factory Manager config");
     }
   };
 
   const tabs: { key: SettingsTab; label: string }[] = [
     { key: "profiles", label: "Agent Profiles" },
     { key: "columns", label: "Columns" },
-    { key: "targets", label: "Deploy Targets" },
+    { key: "manager", label: "Factory Manager" },
     { key: "vault", label: "Vault" },
   ];
 
@@ -489,29 +486,6 @@ export function SettingsPanel({
               </div>
             </div>
 
-            <div>
-              <label htmlFor="prof-deploy-target" className="block text-xs text-slate-300">
-                Deploy Target (optional)
-              </label>
-              <select
-                id="prof-deploy-target"
-                value={profileDeployTargetId}
-                onChange={(e) => setProfileDeployTargetId(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-              >
-                <option value="">None (inherit from Ticket / Project on Deploy)</option>
-                {targets.map((dt) => (
-                  <option key={dt.id} value={dt.id}>
-                    {dt.name} ({dt.target_type})
-                  </option>
-                ))}
-              </select>
-              {targets.length === 0 && (
-                <p className="mt-1 text-[11px] text-slate-500">
-                  No deploy targets configured yet. Create one in the <strong>Deploy Targets</strong> tab first.
-                </p>
-              )}
-            </div>
 
             <div>
               <label htmlFor="prof-sysprompt" className="block text-xs text-slate-300">Additional System Prompt</label>
@@ -688,7 +662,6 @@ export function SettingsPanel({
 
           <div className="space-y-2">
             {profiles.map((p) => {
-              const attachedTarget = targets.find((dt) => dt.id === p.deploy_target_id);
               return (
               <div
                 key={p.id}
@@ -697,11 +670,6 @@ export function SettingsPanel({
                 <div className="space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="text-sm font-semibold text-white">{p.name}</p>
-                    {attachedTarget && (
-                      <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[11px] font-medium text-emerald-300">
-                        Deploy: {attachedTarget.name}
-                      </span>
-                    )}
                   </div>
                   <p className="text-xs text-slate-400">
                     {p.provider} / {p.model} · {p.selected_skills.length} skills · {p.allowed_secrets.length} secrets
@@ -825,140 +793,99 @@ export function SettingsPanel({
         </div>
       )}
 
-      {tab === "targets" && (
-        <div className="space-y-6">
-          <form
-            onSubmit={(e) => void handleCreateTarget(e)}
-            className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-3"
-          >
-            <h2 className="text-sm font-semibold text-white">New Deploy Target</h2>
-            <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
+      {tab === "manager" && (
+        <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 space-y-4">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Factory Manager</h2>
+            <p className="mt-1 text-xs text-slate-400">
+              Board-wide consistency supervisor across all Projects, Repositories, Tickets, Git branches/worktrees, and Temporal workflows. Without an Agent Profile, deterministic Go checks still run at zero token cost.
+            </p>
+          </div>
+          {mgrSavedMsg && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-950/40 px-3 py-2 text-xs text-emerald-200">
+              {mgrSavedMsg}
+            </div>
+          )}
+          <form onSubmit={(e) => void handleSaveManagerConfig(e)} className="space-y-4">
+            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
               <div>
-                <label htmlFor="dt-name" className="block text-xs text-slate-300">Target Name</label>
-                <input
-                  id="dt-name"
-                  required
-                  value={targetName}
-                  onChange={(e) => setTargetName(e.target.value)}
-                  placeholder="prod-lightsail"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label htmlFor="dt-type" className="block text-xs text-slate-300">Target Type</label>
+                <label htmlFor="mgr-profile" className="block text-xs text-slate-300">
+                  Assigned Agent Profile
+                </label>
                 <select
-                  id="dt-type"
-                  value={targetType}
-                  onChange={(e) => setTargetType(e.target.value as DeployTarget["target_type"])}
+                  id="mgr-profile"
+                  value={mgrProfileId}
+                  onChange={(e) => setMgrProfileId(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
                 >
-                  <option value="ssh">SSH VM</option>
-                  <option value="lightsail">AWS Lightsail</option>
-                  <option value="docker-host">Docker Host</option>
-                  <option value="custom">Custom</option>
+                  <option value="">None (Go deterministic audit only)</option>
+                  {profiles.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} ({p.provider}/{p.model})
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
-                <label htmlFor="dt-host" className="block text-xs text-slate-300">Host</label>
-                <input
-                  id="dt-host"
-                  value={targetHost}
-                  onChange={(e) => setTargetHost(e.target.value)}
-                  placeholder="10.0.0.5"
+                <label htmlFor="mgr-interval" className="block text-xs text-slate-300">
+                  Periodic Check Interval
+                </label>
+                <select
+                  id="mgr-interval"
+                  value={mgrIntervalSeconds}
+                  onChange={(e) => setMgrIntervalSeconds(Number(e.target.value))}
                   className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-                />
-              </div>
-              <div>
-                <label htmlFor="dt-user" className="block text-xs text-slate-300">User</label>
-                <input
-                  id="dt-user"
-                  value={targetUser}
-                  onChange={(e) => setTargetUser(e.target.value)}
-                  placeholder="ubuntu"
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-                />
+                >
+                  <option value={0}>Off (Manual / Done only)</option>
+                  <option value={300}>Every 5 minutes</option>
+                  <option value={900}>Every 15 minutes</option>
+                  <option value={1800}>Every 30 minutes</option>
+                  <option value={3600}>Every 1 hour</option>
+                  <option value={21600}>Every 6 hours</option>
+                </select>
               </div>
             </div>
-            <div>
-              <label htmlFor="dt-default-repo" className="block text-xs text-slate-300">Default Repository</label>
-              <input
-                id="dt-default-repo"
-                value={targetDefaultRepository}
-                onChange={(e) => setTargetDefaultRepository(e.target.value)}
-                placeholder="https://github.com/owner/repository"
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-              />
-            </div>
-            <div>
-              <label htmlFor="dt-instructions" className="block text-xs text-slate-300">Build & Deploy Instructions</label>
-              <textarea
-                id="dt-instructions"
-                rows={2}
-                value={targetInstructions}
-                onChange={(e) => setTargetInstructions(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-              />
-            </div>
-            {secrets.length > 0 && (
-              <div>
-                <span className="block text-xs font-medium text-slate-300 mb-1">Allowed Vault Secrets</span>
-                <div className="flex flex-wrap gap-2">
-                  {secrets.map((sec) => (
-                    <label
-                      key={sec}
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={targetSecrets.includes(sec)}
-                        onChange={() => setTargetSecrets((cur) => toggleItem(cur, sec))}
-                      />
-                      {sec}
-                    </label>
-                  ))}
-                </div>
-              </div>
-            )}
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+
+            <div className="flex flex-wrap gap-6 text-xs text-slate-200">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
-                  checked={targetConfirm}
-                  onChange={(e) => setTargetConfirm(e.target.checked)}
+                  checked={mgrEnabled}
+                  onChange={(e) => setMgrEnabled(e.target.checked)}
                 />
-                Require human confirmation before deploy
+                Enable scheduled periodic checks
               </label>
-              <button
-                type="submit"
-                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
-              >
-                Create Target
-              </button>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={mgrCheckOnDone}
+                  onChange={(e) => setMgrCheckOnDone(e.target.checked)}
+                />
+                Automatically verify branches, Git, DB & Temporal when a Ticket enters Done
+              </label>
             </div>
-          </form>
 
-          <div className="space-y-2">
-            {targets.map((dt) => (
-              <div
-                key={dt.id}
-                className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3"
-              >
-                <div>
-                  <p className="text-sm font-semibold text-white">{dt.name}</p>
-                  <p className="text-xs text-slate-400">
-                    {dt.target_type} · {dt.require_confirmation ? "confirmation required" : "auto-confirm"}
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void api.deleteDeployTarget(dt.id).then(loadAll)}
-                  className="text-rose-400 hover:text-rose-300"
-                >
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
-          </div>
+            <div>
+              <label htmlFor="mgr-prompt" className="block text-xs text-slate-300">
+                Additional Audit Instructions (System Prompt)
+              </label>
+              <textarea
+                id="mgr-prompt"
+                rows={4}
+                value={mgrSystemPrompt}
+                onChange={(e) => setMgrSystemPrompt(e.target.value)}
+                placeholder="Optional custom consistency rules (e.g. specific naming conventions, duplicate heuristics, or project priorities)..."
+                className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-white placeholder:text-slate-500"
+              />
+            </div>
+
+            <button
+              type="submit"
+              className="rounded-lg bg-indigo-600 px-4 py-1.5 text-sm font-medium text-white hover:bg-indigo-500"
+            >
+              Save Factory Manager Settings
+            </button>
+          </form>
         </div>
       )}
 

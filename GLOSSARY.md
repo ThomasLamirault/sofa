@@ -30,6 +30,18 @@ _Avoid_: Severity, urgency
 The permanent, read-only historical store for Tickets removed from the active Board from any Stage, viewable in the history panel.
 _Avoid_: Trash, bin, closed list
 
+**Factory Manager**:
+A Board-wide supervisor spanning all Stages that periodically—and whenever a Ticket enters `Done`—audits consistency across Projects, Repositories, Tickets, and execution state, raising review findings and non-destructive proposals under human control.
+_Avoid_: Board manager, supervisor, watchdog, cleanup bot
+
+**Manager Run**:
+A single audit execution of the Factory Manager—triggered on a configured interval, when a Ticket enters `Done`, or manually—producing a persisted terminal log, audit report, and zero or more Manager Proposals.
+_Avoid_: Manager job, check tick, audit job
+
+**Manager Proposal**:
+A persisted, actionable finding raised by a Manager Run—such as proposing to Archive an obsolete, already-merged, or duplicate Ticket (`archive_ticket`), flagging a Ticket for human review (`needs_review`), or cleaning up an orphaned Git branch, Workspace, or workflow (`orphan_cleanup`)—carrying concrete evidence and an approval lifecycle (`pending`, `approved`, `dismissed`).
+_Avoid_: Alert, suggestion, cleanup task
+
 ### Execution & Agents
 
 **Agent Profile**:
@@ -59,7 +71,7 @@ _Avoid_: Token limit, API quota
 ### Projects, Repositories, Artifacts & Delivery
 
 **Project**:
-A named, reusable software context combining a target Repository, description, optional default Deploy Target, Vault-backed variables, and per-stage Transition Gates for Tickets linked to that Project.
+A named, reusable software context combining a target Repository, description, inline Deployment Configuration, Vault-backed variables, and per-stage Transition Gates for Tickets linked to that Project.
 _Avoid_: App config, workspace config
 
 **Transition Gate**:
@@ -87,7 +99,7 @@ The proportion of requirements defined in a Ticket's design Artifact that are ve
 _Avoid_: Feature coverage, acceptance rate
 
 **Deploy Target**:
-A named, reusable deployment destination describing target infrastructure, connection parameters, build and deployment instructions, confirmation policy, and linked Secrets.
+The deployment destination settings (now configured inline on each Project as its Deployment Configuration) describing target infrastructure type (`ssh`, `lightsail`, `docker-host`, `custom`), connection parameters, build and deployment instructions, human confirmation policy, and linked Vault Secrets.
 _Avoid_: Environment, server config, host
 
 ### Secrets

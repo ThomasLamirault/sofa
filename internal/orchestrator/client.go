@@ -3,9 +3,11 @@ package orchestrator
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"github.com/ThomasLamirault/SoFa/internal/board"
 	"go.temporal.io/api/serviceerror"
+	"go.temporal.io/api/workflowservice/v1"
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/worker"
 )
@@ -90,9 +92,117 @@ func (o *TemporalOrchestrator) OnArchive(ctx context.Context, ticketID string) e
 	return err
 }
 
+func (o *TemporalOrchestrator) EnsureFactoryManager(ctx context.Context, cfg board.FactoryManagerConfig) error {
+	opts := client.StartWorkflowOptions{
+		ID:        FactoryManagerWorkflowID,
+		TaskQueue: TaskQueue,
+	}
+	_, err := o.client.SignalWithStartWorkflow(
+		ctx,
+		FactoryManagerWorkflowID,
+		SignalManagerConfigUpdated,
+		ManagerConfigSignal{
+			Enabled:         cfg.Enabled,
+			IntervalSeconds: cfg.IntervalSeconds,
+			CheckOnDone:     cfg.CheckOnDone,
+		},
+		opts,
+		FactoryManagerWorkflow,
+		FactoryManagerWorkflowInput{
+			Enabled:         cfg.Enabled,
+			IntervalSeconds: cfg.IntervalSeconds,
+			CheckOnDone:     cfg.CheckOnDone,
+		},
+	)
+	return err
+}
+
+func (o *TemporalOrchestrator) OnManagerConfigUpdated(ctx context.Context, cfg board.FactoryManagerConfig) error {
+	return o.EnsureFactoryManager(ctx, cfg)
+}
+
+func (o *TemporalOrchestrator) OnTicketEnteredDone(ctx context.Context, ticketID string) error {
+	opts := client.StartWorkflowOptions{
+		ID:        FactoryManagerWorkflowID,
+		TaskQueue: TaskQueue,
+	}
+	_, err := o.client.SignalWithStartWorkflow(
+		ctx,
+		FactoryManagerWorkflowID,
+		SignalManagerTicketDone,
+		ManagerTicketDoneSignal{TicketID: ticketID},
+		opts,
+		FactoryManagerWorkflow,
+		FactoryManagerWorkflowInput{
+			Enabled:         false,
+			IntervalSeconds: 1800,
+			CheckOnDone:     true,
+		},
+	)
+	return err
+}
+
+func (o *TemporalOrchestrator) TriggerManagerRunNow(ctx context.Context) error {
+	opts := client.StartWorkflowOptions{
+		ID:        FactoryManagerWorkflowID,
+		TaskQueue: TaskQueue,
+	}
+	_, err := o.client.SignalWithStartWorkflow(
+		ctx,
+		FactoryManagerWorkflowID,
+		SignalManagerRunNow,
+		ManagerRunNowSignal{},
+		opts,
+		FactoryManagerWorkflow,
+		FactoryManagerWorkflowInput{
+			Enabled:         false,
+			IntervalSeconds: 1800,
+			CheckOnDone:     true,
+		},
+	)
+	return err
+}
+
+func (o *TemporalOrchestrator) ListRunningTicketWorkflows(ctx context.Context) ([]RunningWorkflowInfo, error) {
+	resp, err := o.client.ListWorkflow(ctx, &workflowservice.ListWorkflowExecutionsRequest{
+		Query:    `ExecutionStatus="Running" AND WorkflowType="TicketWorkflow"`,
+		PageSize: 200,
+	})
+	if err != nil {
+		return nil, err
+	}
+	out := make([]RunningWorkflowInfo, 0, len(resp.Executions))
+	for _, ex := range resp.Executions {
+		if ex.Execution == nil {
+			continue
+		}
+		wfID := ex.Execution.WorkflowId
+		ticketID := strings.TrimPrefix(wfID, "ticket-")
+		info := RunningWorkflowInfo{
+			WorkflowID: wfID,
+			RunID:      ex.Execution.RunId,
+			TicketID:   ticketID,
+		}
+		if ex.StartTime != nil {
+			info.StartTime = ex.StartTime.AsTime()
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+func (o *TemporalOrchestrator) TerminateWorkflow(ctx context.Context, workflowID, reason string) error {
+	err := o.client.TerminateWorkflow(ctx, workflowID, "", reason)
+	if isNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 func NewWorker(c client.Client, acts *Activities) worker.Worker {
 	w := worker.New(c, TaskQueue, worker.Options{})
 	w.RegisterWorkflow(TicketWorkflow)
+	w.RegisterWorkflow(FactoryManagerWorkflow)
 	w.RegisterActivity(acts)
 	return w
 }

@@ -163,12 +163,14 @@ func runServe() error {
 			RunStageFn:               srv.ExecuteStageRun,
 			EvaluateTransitionGateFn: srv.EvaluateTransitionGate,
 			CleanupWorkspaceFn:       func(_ context.Context, ticketID string) error { return wsMgr.CleanupWorkspace(ticketID) },
+			RunFactoryManagerCheckFn: srv.ExecuteManagerCheck,
 		})
 		if err := temporalWorker.Start(); err != nil {
 			return fmt.Errorf("start temporal worker: %w", err)
 		}
 		defer temporalWorker.Stop()
 		log.Printf("Temporal worker listening on task queue %q (%s)", orchestrator.TaskQueue, temporalAddr)
+		srv.StartFactoryManager(ctx)
 	}
 
 	httpSrv := &http.Server{

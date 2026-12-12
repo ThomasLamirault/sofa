@@ -2,8 +2,8 @@ import { useCallback, useEffect, useState } from "react";
 import { FolderKanban, GitBranch, KeyRound, Lock, Pencil, Plus, Trash2, X } from "lucide-react";
 import type {
   AgentProfile,
-  DeployTarget,
   Project,
+  ProjectDeploymentConfig,
   SofaAPI,
   Stage,
   TransitionGate,
@@ -13,7 +13,6 @@ import type {
 
 interface ProjectsPanelProps {
   api: SofaAPI;
-  deployTargets: DeployTarget[];
   vaultStatus: VaultStatus | null;
   onProjectsChanged: () => Promise<void>;
   onOpenSettings: () => void;
@@ -83,13 +82,13 @@ function buildGateMap(proj: Project): Record<string, TransitionGate> {
 
 export function ProjectsPanel({
   api,
-  deployTargets,
   vaultStatus,
   onProjectsChanged,
   onOpenSettings,
 }: ProjectsPanelProps) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [agentProfiles, setAgentProfiles] = useState<AgentProfile[]>([]);
+  const [secrets, setSecrets] = useState<string[]>([]);
   const [repositoriesRoot, setRepositoriesRoot] = useState("");
   const [settingsSaved, setSettingsSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -99,7 +98,14 @@ export function ProjectsPanel({
   const [name, setName] = useState("");
   const [repository, setRepository] = useState("");
   const [description, setDescription] = useState("");
-  const [defaultDeployTargetId, setDefaultDeployTargetId] = useState("");
+  const [deploymentEnabled, setDeploymentEnabled] = useState(false);
+  const [deploymentType, setDeploymentType] = useState<ProjectDeploymentConfig["target_type"]>("ssh");
+  const [deploymentHost, setDeploymentHost] = useState("");
+  const [deploymentUser, setDeploymentUser] = useState("");
+  const [deploymentConfigJSON, setDeploymentConfigJSON] = useState("{}");
+  const [deploymentInstructions, setDeploymentInstructions] = useState("");
+  const [deploymentSecrets, setDeploymentSecrets] = useState<string[]>([]);
+  const [deploymentConfirmation, setDeploymentConfirmation] = useState(true);
 
   // Per-project variable draft inputs: projectId -> { name, value }
   const [varDrafts, setVarDrafts] = useState<Record<string, { name: string; value: string }>>({});
@@ -113,14 +119,19 @@ export function ProjectsPanel({
 
   const loadAll = useCallback(async () => {
     try {
-      const [projs, cfg, profs] = await Promise.all([
+      const [projs, cfg, profiles] = await Promise.all([
         api.listProjects(),
         api.getSettings(),
         api.listAgentProfiles(),
       ]);
       setProjects(projs);
+      setAgentProfiles(profiles);
       setRepositoriesRoot(cfg.repositories_root ?? "");
-      setAgentProfiles(profs);
+      if (vaultUnlocked) {
+        setSecrets(await api.listSecrets());
+      } else {
+        setSecrets([]);
+      }
       setGateDrafts((prev) => {
         const next: Record<string, Record<string, TransitionGate>> = {};
         for (const p of projs) {
@@ -132,7 +143,7 @@ export function ProjectsPanel({
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load projects");
     }
-  }, [api]);
+  }, [api, vaultUnlocked]);
 
   useEffect(() => {
     void loadAll();
@@ -143,7 +154,14 @@ export function ProjectsPanel({
     setName("");
     setRepository("");
     setDescription("");
-    setDefaultDeployTargetId("");
+    setDeploymentEnabled(false);
+    setDeploymentType("ssh");
+    setDeploymentHost("");
+    setDeploymentUser("");
+    setDeploymentConfigJSON("{}");
+    setDeploymentInstructions("");
+    setDeploymentSecrets([]);
+    setDeploymentConfirmation(true);
   };
 
   const startEdit = (p: Project) => {
@@ -151,7 +169,18 @@ export function ProjectsPanel({
     setName(p.name);
     setRepository(p.repository);
     setDescription(p.description);
-    setDefaultDeployTargetId(p.default_deploy_target_id ?? "");
+    const config = p.deployment_config;
+    setDeploymentEnabled(Boolean(config));
+    setDeploymentType(config?.target_type ?? "ssh");
+    setDeploymentHost(String(config?.config.host ?? ""));
+    setDeploymentUser(String(config?.config.user ?? ""));
+    const extras = { ...(config?.config ?? {}) };
+    delete extras.host;
+    delete extras.user;
+    setDeploymentConfigJSON(JSON.stringify(extras, null, 2));
+    setDeploymentInstructions(config?.instructions ?? "");
+    setDeploymentSecrets(config?.allowed_secrets ?? []);
+    setDeploymentConfirmation(config?.require_confirmation ?? true);
   };
 
   const handleSaveRepositoriesRoot = async (e: React.FormEvent) => {
@@ -170,21 +199,40 @@ export function ProjectsPanel({
   const handleSubmitProject = async (e: React.FormEvent) => {
     e.preventDefault();
     try {
+      let deployment_config: ProjectDeploymentConfig | undefined;
+      if (deploymentEnabled) {
+        let config: Record<string, unknown>;
+        try {
+          const parsed: unknown = JSON.parse(deploymentConfigJSON || "{}");
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            setError("Connection config must be a JSON object.");
+            return;
+          }
+          config = parsed as Record<string, unknown>;
+        } catch {
+          setError("Connection config must be valid JSON.");
+          return;
+        }
+        if (deploymentHost.trim()) config.host = deploymentHost.trim();
+        if (deploymentUser.trim()) config.user = deploymentUser.trim();
+        deployment_config = {
+          target_type: deploymentType,
+          config,
+          instructions: deploymentInstructions,
+          allowed_secrets: deploymentSecrets,
+          require_confirmation: deploymentConfirmation,
+        };
+      }
       if (editingId) {
         await api.updateProject(editingId, {
           name,
           repository,
           description,
-          default_deploy_target_id: defaultDeployTargetId || undefined,
-          clear_deploy_target: !defaultDeployTargetId,
+          deployment_config,
+          clear_deployment: !deploymentEnabled,
         });
       } else {
-        await api.createProject({
-          name,
-          repository,
-          description,
-          default_deploy_target_id: defaultDeployTargetId || undefined,
-        });
+        await api.createProject({ name, repository, description, deployment_config });
       }
       resetForm();
       await loadAll();
@@ -362,44 +410,100 @@ export function ProjectsPanel({
             </label>
             <input
               id="proj-repo"
+              list="proj-repo-options"
               value={repository}
               onChange={(e) => setRepository(e.target.value)}
               placeholder="~/Workspaces/WorkspaceDev/sofa or https://github.com/owner/repo"
               className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
             />
+            <datalist id="proj-repo-options">
+              {Array.from(
+                new Set(projects.map((p) => p.repository).filter(Boolean)),
+              ).map((repo) => (
+                <option key={repo} value={repo} />
+              ))}
+            </datalist>
           </div>
         </div>
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <label htmlFor="proj-desc" className="block text-xs text-slate-300">
-              Project Description (shared with AI agents)
-            </label>
+        <div>
+          <label htmlFor="proj-desc" className="block text-xs text-slate-300">
+            Project Description (shared with AI agents)
+          </label>
+          <input
+            id="proj-desc"
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="Stack, test commands, deployment conventions..."
+            className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+          />
+        </div>
+        <div className="space-y-3 rounded-lg border border-slate-800 bg-slate-950/40 p-3">
+          <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-200">
             <input
-              id="proj-desc"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder="Stack, test commands, deployment conventions..."
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+              type="checkbox"
+              checked={deploymentEnabled}
+              onChange={(e) => setDeploymentEnabled(e.target.checked)}
             />
-          </div>
-          <div>
-            <label htmlFor="proj-deploy" className="block text-xs text-slate-300">
-              Default Deploy Target
-            </label>
-            <select
-              id="proj-deploy"
-              value={defaultDeployTargetId}
-              onChange={(e) => setDefaultDeployTargetId(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
-            >
-              <option value="">None</option>
-              {deployTargets.map((dt) => (
-                <option key={dt.id} value={dt.id}>
-                  {dt.name} ({dt.target_type})
-                </option>
-              ))}
-            </select>
-          </div>
+            Configure deployment for this project (optional)
+          </label>
+          {deploymentEnabled && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block text-xs text-slate-300">
+                  Deployment Type
+                  <select
+                    aria-label="Deployment Type"
+                    value={deploymentType}
+                    onChange={(e) => setDeploymentType(e.target.value as ProjectDeploymentConfig["target_type"])}
+                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white"
+                  >
+                    <option value="ssh">SSH VM</option>
+                    <option value="lightsail">AWS Lightsail</option>
+                    <option value="docker-host">Docker Host</option>
+                    <option value="custom">Custom</option>
+                  </select>
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className="block text-xs text-slate-300">
+                    Host
+                    <input value={deploymentHost} onChange={(e) => setDeploymentHost(e.target.value)} placeholder="10.0.0.5" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />
+                  </label>
+                  <label className="block text-xs text-slate-300">
+                    User
+                    <input value={deploymentUser} onChange={(e) => setDeploymentUser(e.target.value)} placeholder="ubuntu" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />
+                  </label>
+                </div>
+              </div>
+              <label className="block text-xs text-slate-300">
+                Additional Connection Config (JSON)
+                <textarea aria-label="Additional Connection Config" rows={3} value={deploymentConfigJSON} onChange={(e) => setDeploymentConfigJSON(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 font-mono text-xs text-white" />
+                <span className="mt-1 block text-[11px] text-slate-500">Do not enter secret values here; authorize Vault secret names below.</span>
+              </label>
+              <label className="block text-xs text-slate-300">
+                Build &amp; Deploy Instructions
+                <textarea value={deploymentInstructions} onChange={(e) => setDeploymentInstructions(e.target.value)} rows={3} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-sm text-white" />
+              </label>
+              <div>
+                <span className="block text-xs font-medium text-slate-300 mb-1">Allowed Vault Secret Names</span>
+                {secrets.length === 0 ? (
+                  <p className="text-[11px] text-slate-500">Unlock Vault and add secrets in Settings before authorizing them here.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-2">
+                    {secrets.map((secret) => (
+                      <label key={secret} className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1 text-xs text-slate-200">
+                        <input type="checkbox" checked={deploymentSecrets.includes(secret)} onChange={() => setDeploymentSecrets((cur) => cur.includes(secret) ? cur.filter((s) => s !== secret) : [...cur, secret])} />
+                        {secret}
+                      </label>
+                    ))}
+                  </div>
+                )}
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-300">
+                <input type="checkbox" checked={deploymentConfirmation} onChange={(e) => setDeploymentConfirmation(e.target.checked)} />
+                Require human confirmation before deployment
+              </label>
+            </div>
+          )}
         </div>
         <button
           type="submit"
@@ -419,7 +523,7 @@ export function ProjectsPanel({
           {projects.map((proj) => {
             const draft = getDraft(proj.id);
             const projGates = gateDrafts[proj.id] ?? buildGateMap(proj);
-            const deployTarget = deployTargets.find((dt) => dt.id === proj.default_deploy_target_id);
+
             return (
               <article
                 key={proj.id}
@@ -434,9 +538,11 @@ export function ProjectsPanel({
                     {proj.description && (
                       <p className="mt-1 text-xs text-slate-400">{proj.description}</p>
                     )}
-                    {deployTarget && (
+                    {proj.deployment_config && (
                       <p className="mt-1 text-[11px] text-slate-400">
-                        Default Deploy Target: <span className="text-slate-200">{deployTarget.name}</span>
+                        Deployment: <span className="text-slate-200">{proj.deployment_config.target_type}</span>
+                        {proj.deployment_config.require_confirmation && " · confirmation required"}
+                        {proj.deployment_config.allowed_secrets.length > 0 && ` · ${proj.deployment_config.allowed_secrets.length} Vault secrets allowed`}
                       </p>
                     )}
                   </div>

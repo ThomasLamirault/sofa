@@ -19,7 +19,7 @@ async function getLaya() {
     if (!Laya || typeof Laya.load !== "function") {
       throw new Error("@receptron/laya module does not export Laya.load()");
     }
-    console.error("loading @receptron/laya ONNX model (first run downloads ~1.6 GB)...");
+    console.error("loading @receptron/laya ONNX model...");
     layaInstance = await Laya.load({
       modelDir: process.env.LAYA_MODEL_DIR || undefined,
       cacheDir: process.env.LAYA_CACHE || undefined,
@@ -122,6 +122,11 @@ async function handleLine(line) {
   if (!line.trim()) return;
   try {
     const req = JSON.parse(line);
+    if (req.type === "preload") {
+      await getLaya();
+      process.stdout.write(JSON.stringify({ ready: true }) + "\n");
+      return;
+    }
     const fromStage = String(req.from_stage ?? "unknown");
     const nextStage = String(req.next_stage ?? "next");
     const fallbackStage = String(req.fallback_stage ?? "draft");

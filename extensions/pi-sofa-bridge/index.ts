@@ -2,6 +2,7 @@
 // and exposing the report_bug_ticket tool during the Test stage.
 const bridgeURL = process.env.SOFA_BRIDGE_URL;
 const bugTicketURL = process.env.SOFA_BUG_TICKET_URL;
+const managerProposalsURL = process.env.SOFA_MANAGER_PROPOSALS_URL;
 const bridgeToken = process.env.SOFA_BRIDGE_TOKEN;
 const stage = process.env.SOFA_STAGE;
 
@@ -101,6 +102,98 @@ export default function sofaBridgeExtension(pi: {
             },
           ],
           details: created,
+        };
+      },
+    });
+  }
+
+  if (stage === "manager" && managerProposalsURL && bridgeToken && typeof pi.registerTool === "function") {
+    pi.registerTool({
+      name: "propose_manager_action",
+      label: "Propose Factory Manager Action",
+      description:
+        "Submit a non-destructive Factory Manager proposal (archive_ticket, needs_review, or orphan_cleanup). SoFa automatically synchronizes 'Needs review' and 'manager cancellation' tags on target Tickets and waits for explicit human approval before executing any cleanup.",
+      parameters: {
+        type: "object",
+        properties: {
+          kind: {
+            type: "string",
+            enum: ["archive_ticket", "needs_review", "orphan_cleanup"],
+            description: "Proposal type",
+          },
+          title: {
+            type: "string",
+            description: "Concise proposal title",
+          },
+          reason: {
+            type: "string",
+            description: "Clear evidence-backed reason referencing exact Ticket IDs, branches, or commits",
+          },
+          fingerprint: {
+            type: "string",
+            description: "Optional stable deduplication key (e.g. duplicate|<ticket-id>|<other-id>)",
+          },
+          ticket_id: {
+            type: "string",
+            description: "Target Ticket UUID (required for archive_ticket and needs_review)",
+          },
+          repository: {
+            type: "string",
+            description: "Repository local path or URL (for orphan_cleanup)",
+          },
+          branch_name: {
+            type: "string",
+            description: "Git branch name (for orphan_cleanup or archive_ticket)",
+          },
+          worktree_path: {
+            type: "string",
+            description: "Orphaned Git worktree path (for orphan_cleanup)",
+          },
+          workflow_id: {
+            type: "string",
+            description: "Orphaned Temporal workflow ID (for orphan_cleanup)",
+          },
+        },
+        required: ["kind", "title", "reason"],
+      },
+      async execute(_toolCallId: string, params: Record<string, any>) {
+        const res = await fetch(managerProposalsURL, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${bridgeToken}`,
+          },
+          body: JSON.stringify(params),
+        });
+        const text = await res.text();
+        if (!res.ok) {
+          throw new Error(`Failed to submit manager proposal (HTTP ${res.status}): ${text}`);
+        }
+        let result: any = {};
+        try {
+          result = JSON.parse(text);
+        } catch {
+          result = { raw: text };
+        }
+        if (result.suppressed) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: `Proposal suppressed (previously dismissed by human): "${params.title}".`,
+              },
+            ],
+            details: result,
+          };
+        }
+        return {
+          content: [
+            {
+              type: "text",
+              text: `Submitted ${params.kind} proposal ${result.proposal?.id ?? ""}: "${params.title}".`,
+            },
+          ],
+          details: result,
         };
       },
     });

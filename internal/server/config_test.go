@@ -2,18 +2,42 @@ package server_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
-	"time"
 
 	"github.com/ThomasLamirault/SoFa/internal/runner"
 	"github.com/ThomasLamirault/SoFa/internal/server"
 	"github.com/ThomasLamirault/SoFa/internal/vault"
 )
+
+func lockTestVault(t *testing.T) {
+	t.Helper()
+
+	lockPath := filepath.Join(os.TempDir(), "sofa-openbao-test.lock")
+	lockFile, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatalf("open test vault lock %s: %v", lockPath, err)
+	}
+	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+		_ = lockFile.Close()
+		t.Fatalf("lock test vault %s: %v", lockPath, err)
+	}
+	t.Cleanup(func() {
+		if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN); err != nil {
+			t.Errorf("unlock test vault %s: %v", lockPath, err)
+		}
+		if err := lockFile.Close(); err != nil {
+			t.Errorf("close test vault lock %s: %v", lockPath, err)
+		}
+	})
+}
 
 func openTestVaultClient(t *testing.T) *vault.Client {
 	t.Helper()
@@ -25,6 +49,7 @@ func openTestVaultClient(t *testing.T) *vault.Client {
 }
 
 func TestVaultInitUnsealAndSecretCRUD(t *testing.T) {
+	lockTestVault(t)
 	vc := openTestVaultClient(t)
 	srv := server.New(server.Config{Vault: vc})
 
@@ -258,7 +283,7 @@ func TestSkillLibraryScanAndOllamaModelDiscovery(t *testing.T) {
 	}
 }
 
-func TestAgentProfilesDeployTargetsAndColumnAssignment(t *testing.T) {
+func TestAgentProfilesAndProjectDeploymentConfiguration(t *testing.T) {
 	srv := openTestServer(t)
 
 	doJSON := func(method, path string, payload any) (int, []byte) {
@@ -458,7 +483,28 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 	_ = json.Unmarshal(raw, &dt)
 
-	// 2. Create Agent Profile referencing that Deploy Target
+	// Configure deployment on the project; the legacy target remains only as historical test data.
+	code, raw = doJSON(http.MethodPost, "/api/projects", map[string]any{
+		"name":       "deploy-project",
+		"repository": "",
+		"deployment_config": map[string]any{
+			"target_type":     "ssh",
+			"config":          map[string]any{"host": "10.0.0.5", "user": "deploy"},
+			"instructions":    "Deploy via docker compose up -d",
+			"allowed_secrets": []string{},
+			// Confirmation is covered in deploy_confirmation_test.go.
+			"require_confirmation": false,
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create project deployment config: %d %s", code, raw)
+	}
+	var project struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &project)
+
+	// 2. Create Agent Profile; its historical target assignment is not used by Deploy.
 	code, raw = doJSON(http.MethodPost, "/api/agent-profiles", map[string]any{
 		"name":             "Deployer-Bot",
 		"provider":         "github-copilot",
@@ -473,11 +519,11 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &prof)
-	if prof.DeployTargetID == nil || *prof.DeployTargetID != dt.ID {
-		t.Fatalf("expected deploy_target_id=%q on profile, got %s", dt.ID, raw)
+	if prof.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on profile create, got %s", raw)
 	}
 
-	// 3. Assign profile to Deploy column and run a ticket WITHOUT ticket/project deploy_target_id
+	// 3. Assign profile to Deploy and prove a legacy ticket target cannot override the project.
 	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
 	var b struct {
 		Columns []struct {
@@ -500,15 +546,29 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 	}
 
 	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
-		"title": "Deploy using profile target",
+		"title":            "Deploy using project config",
+		"project_id":       project.ID,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusCreated {
 		t.Fatalf("create ticket: %d %s", code, raw)
 	}
 	var tk struct {
-		ID string `json:"id"`
+		ID             string  `json:"id"`
+		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &tk)
+	if tk.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on ticket create, got %s", raw)
+	}
+	code, raw = doJSON(http.MethodPatch, "/api/tickets/"+tk.ID, map[string]any{"deploy_target_id": dt.ID})
+	if code != http.StatusOK {
+		t.Fatalf("patch ticket with legacy deploy_target_id: %d %s", code, raw)
+	}
+	_ = json.Unmarshal(raw, &tk)
+	if tk.DeployTargetID != nil {
+		t.Fatalf("legacy deploy_target_id should be ignored on ticket update, got %s", raw)
+	}
 
 	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/move", map[string]any{"stage": "deploy"})
 	if code != http.StatusOK {
@@ -519,30 +579,315 @@ curl -s -X POST "$SOFA_BRIDGE_URL" \
 		t.Fatalf("rerun deploy: %d %s", code, raw)
 	}
 
-	deadline := time.Now().Add(4 * time.Second)
-	for {
-		if b, err := os.ReadFile(envDump); err == nil && bytes.Contains(b, []byte("TARGET=staging-ssh")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5")) {
-			break
+	waitForTestCondition(t, "profile deploy target runtime injection", func() (bool, string) {
+		b, err := os.ReadFile(envDump)
+		if err != nil {
+			return false, fmt.Sprintf("environment dump not written: %v", err)
 		}
-		if time.Now().After(deadline) {
-			b, _ := os.ReadFile(envDump)
-			t.Fatalf("expected profile deploy target env and prompt injected, got:\n%s", string(b))
-		}
-		time.Sleep(40 * time.Millisecond)
-	}
+		ready := bytes.Contains(b, []byte("TARGET=deploy-project")) && bytes.Contains(b, []byte("TYPE=ssh")) && bytes.Contains(b, []byte("10.0.0.5"))
+		return ready, string(b)
+	})
 
-	// 4. Clear deploy_target_id via PATCH
+	// 4. Updating with the legacy field does not create a profile association.
 	code, raw = doJSON(http.MethodPatch, "/api/agent-profiles/"+prof.ID, map[string]any{
-		"clear_deploy_target": true,
+		"deploy_target_id": dt.ID,
 	})
 	if code != http.StatusOK {
-		t.Fatalf("clear deploy_target_id: %d %s", code, raw)
+		t.Fatalf("patch profile with legacy deploy_target_id: %d %s", code, raw)
 	}
 	var updated struct {
 		DeployTargetID *string `json:"deploy_target_id"`
 	}
 	_ = json.Unmarshal(raw, &updated)
 	if updated.DeployTargetID != nil {
-		t.Fatalf("expected deploy_target_id cleared, got %s", raw)
+		t.Fatalf("legacy deploy_target_id should be ignored on profile update, got %s", raw)
+	}
+
+	// A project without deployment configuration fails before invoking the runner.
+	code, raw = doJSON(http.MethodPost, "/api/projects", map[string]any{"name": "unconfigured-project"})
+	if code != http.StatusCreated {
+		t.Fatalf("create project without deployment config: %d %s", code, raw)
+	}
+	var unconfigured struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &unconfigured)
+	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
+		"title":      "Deploy without project config",
+		"project_id": unconfigured.ID,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create ticket for unconfigured project: %d %s", code, raw)
+	}
+	var missingConfigTicket struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &missingConfigTicket)
+	_, _ = doJSON(http.MethodPost, "/api/tickets/"+missingConfigTicket.ID+"/move", map[string]any{"stage": "deploy"})
+	before, _ := os.ReadFile(envDump)
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+missingConfigTicket.ID+"/rerun", nil)
+	if code != http.StatusInternalServerError || !bytes.Contains(raw, []byte("deployment is not configured for this project")) {
+		t.Fatalf("expected explicit missing deployment config error, got %d %s", code, raw)
+	}
+	after, _ := os.ReadFile(envDump)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("runner executed despite missing deployment config: %s", after)
+	}
+}
+
+func TestDeployRedactsLateAndJSONEscapedVaultSecretsInPromptsAPIAndLogs(t *testing.T) {
+	lockTestVault(t)
+	store := openIsolatedTestStore(t)
+	vc := openTestVaultClient(t)
+
+	// Ensure test OpenBao is initialized and unsealed using cached test creds.
+	credFile := filepath.Join(os.TempDir(), "sofa-openbao-test-creds.json")
+	st, err := vc.Status(t.Context())
+	if err != nil {
+		t.Fatalf("vault status: %v", err)
+	}
+	if !st.Initialized {
+		initRes, err := vc.Init(t.Context())
+		if err != nil {
+			t.Fatalf("vault init: %v", err)
+		}
+		rawCreds, _ := json.Marshal(initRes)
+		_ = os.WriteFile(credFile, rawCreds, 0o600)
+		if _, err := vc.Unseal(t.Context(), initRes.UnsealKey, initRes.RootToken); err != nil {
+			t.Fatalf("vault unseal: %v", err)
+		}
+	} else {
+		saved, err := os.ReadFile(credFile)
+		if err != nil {
+			t.Fatalf("read cached openbao test creds %s: %v", credFile, err)
+		}
+		var initRes struct {
+			UnsealKey string `json:"unseal_key"`
+			RootToken string `json:"root_token"`
+		}
+		_ = json.Unmarshal(saved, &initRes)
+		if _, err := vc.Unseal(t.Context(), initRes.UnsealKey, initRes.RootToken); err != nil {
+			t.Fatalf("vault unseal with cached creds: %v", err)
+		}
+	}
+
+	const (
+		lateAmp   = `corp&host-01`
+		lateAngle = `corp<host>`
+		lateQuote = `corp"host`
+		lateSlash = `corp\host`
+	)
+
+	binDir := t.TempDir()
+	argsDump := filepath.Join(binDir, "args.txt")
+	fakePi := filepath.Join(binDir, "fake-pi")
+	// Echo both raw and JSON-escaped forms of the late Vault secrets to stdout to test terminal.log redaction.
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "` + argsDump + `"
+printf 'ECHO_RAW=%s\n' 'corp&host-01'
+printf 'ECHO_JSON=%s\n' 'corp\u0026host-01'
+printf 'ECHO_ANGLE=%s\n' 'corp\u003chost\u003e'
+printf 'ECHO_QUOTE=%s\n' 'corp\"host'
+printf 'ECHO_SLASH=%s\n' 'corp\\host'
+curl -s -X POST "$SOFA_BRIDGE_URL" \
+  -H "Authorization: Bearer $SOFA_BRIDGE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"status":"ready","tokens_in":5,"tokens_out":5}' >/dev/null
+`
+	if err := os.WriteFile(fakePi, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	dataDir := t.TempDir()
+	srv := server.New(server.Config{
+		Store:   store,
+		Vault:   vc,
+		Runner:  runner.NewPiDriver(runner.PiDriverConfig{Binary: fakePi}),
+		DataDir: dataDir,
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+	srv.SetBridgeBaseURL(ts.URL)
+
+	doJSON := func(method, path string, payload any) (int, []byte) {
+		t.Helper()
+		var body []byte
+		if payload != nil {
+			body, _ = json.Marshal(payload)
+		}
+		req, _ := http.NewRequest(method, ts.URL+path, bytes.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp.StatusCode, buf.Bytes()
+	}
+
+	// 1. Create project BEFORE the secrets exist in Vault (allowed_secrets is empty).
+	code, raw := doJSON(http.MethodPost, "/api/projects", map[string]any{
+		"name": "late-secret-project",
+		"deployment_config": map[string]any{
+			"target_type": "ssh",
+			"config": map[string]any{
+				"host":     lateAmp,
+				"endpoint": lateAngle,
+				"path":     lateQuote,
+				"user":     lateSlash,
+			},
+			"instructions":         "Deploy to " + lateAmp + " " + lateAngle + " " + lateQuote + " " + lateSlash,
+			"allowed_secrets":      []string{},
+			"require_confirmation": false,
+		},
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create project before Vault secret: %d %s", code, raw)
+	}
+	var proj struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &proj)
+
+	// 2. Store the secrets in Vault AFTER project creation (not listed in allowed_secrets).
+	secretNames := map[string]string{
+		"late-amp-secret":   lateAmp,
+		"late-angle-secret": lateAngle,
+		"late-quote-secret": lateQuote,
+		"late-slash-secret": lateSlash,
+	}
+	for name, value := range secretNames {
+		secretName := name
+		t.Cleanup(func() {
+			_ = vc.DeleteSecret(context.Background(), secretName)
+		})
+		code, raw = doJSON(http.MethodPut, "/api/vault/secrets/"+secretName, map[string]string{"value": value})
+		if code != http.StatusOK {
+			t.Fatalf("PUT secret %s: %d %s", secretName, code, raw)
+		}
+	}
+
+	// 3. GET /api/projects must redact all Vault values (raw and escaped).
+	code, raw = doJSON(http.MethodGet, "/api/projects", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/projects: %d %s", code, raw)
+	}
+	forbidden := []string{
+		lateAmp, `corp\u0026host-01`,
+		lateAngle, `corp\u003chost\u003e`,
+		lateQuote, `corp\"host`,
+		lateSlash, `corp\\host`,
+	}
+	for _, leak := range forbidden {
+		if bytes.Contains(raw, []byte(leak)) {
+			t.Fatalf("GET /api/projects leaked %q:\n%s", leak, raw)
+		}
+	}
+	if !bytes.Contains(raw, []byte("[REDACTED]")) {
+		t.Fatalf("expected [REDACTED] in GET /api/projects:\n%s", raw)
+	}
+
+	// 4. POST /api/projects must reject a deployment_config containing an existing Vault secret.
+	code, raw = doJSON(http.MethodPost, "/api/projects", map[string]any{
+		"name": "reject-secret-project",
+		"deployment_config": map[string]any{
+			"target_type": "ssh",
+			"config":      map[string]any{"host": lateAmp},
+		},
+	})
+	if code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when project deployment_config embeds a Vault secret, got %d: %s", code, raw)
+	}
+
+	// 5. Run Deploy stage and assert system prompt, initial prompt, and terminal.log leak nothing.
+	code, raw = doJSON(http.MethodPost, "/api/agent-profiles", map[string]any{
+		"name":     "Redaction-Bot",
+		"provider": "github-copilot",
+		"model":    "gpt-5-mini",
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create profile: %d %s", code, raw)
+	}
+	var prof struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &prof)
+
+	_, boardRaw := doJSON(http.MethodGet, "/api/board", nil)
+	var b struct {
+		Columns []struct {
+			ID    string `json:"id"`
+			Stage string `json:"stage"`
+		} `json:"columns"`
+	}
+	_ = json.Unmarshal(boardRaw, &b)
+	var deployColID string
+	for _, c := range b.Columns {
+		if c.Stage == "deploy" {
+			deployColID = c.ID
+		}
+	}
+	code, raw = doJSON(http.MethodPatch, "/api/columns/"+deployColID, map[string]any{"agent_profile_id": prof.ID})
+	if code != http.StatusOK {
+		t.Fatalf("assign profile to deploy: %d %s", code, raw)
+	}
+
+	code, raw = doJSON(http.MethodPost, "/api/tickets", map[string]any{
+		"title":      "Verify deploy redaction",
+		"project_id": proj.ID,
+	})
+	if code != http.StatusCreated {
+		t.Fatalf("create ticket: %d %s", code, raw)
+	}
+	var tk struct {
+		ID string `json:"id"`
+	}
+	_ = json.Unmarshal(raw, &tk)
+	_, _ = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/move", map[string]any{"stage": "deploy"})
+	code, raw = doJSON(http.MethodPost, "/api/tickets/"+tk.ID+"/rerun", nil)
+	if code != http.StatusAccepted {
+		t.Fatalf("rerun deploy: %d %s", code, raw)
+	}
+
+	var capturedArgs []byte
+	waitForTestCondition(t, "deploy args captured", func() (bool, string) {
+		b, err := os.ReadFile(argsDump)
+		if err != nil {
+			return false, err.Error()
+		}
+		capturedArgs = b
+		return bytes.Contains(b, []byte("[REDACTED]")), string(b)
+	})
+	for _, leak := range forbidden {
+		if bytes.Contains(capturedArgs, []byte(leak)) {
+			t.Fatalf("agent CLI args / deploy prompt leaked %q:\n%s", leak, capturedArgs)
+		}
+	}
+
+	runsDir := filepath.Join(dataDir, "tickets", tk.ID, "runs")
+	var terminalLog []byte
+	waitForTestCondition(t, "deploy terminal.log flushed", func() (bool, string) {
+		entries, err := os.ReadDir(runsDir)
+		if err != nil {
+			return false, err.Error()
+		}
+		for _, e := range entries {
+			content, readErr := os.ReadFile(filepath.Join(runsDir, e.Name(), "terminal.log"))
+			if readErr == nil && bytes.Contains(content, []byte("ECHO_SLASH=")) {
+				terminalLog = content
+				return true, string(content)
+			}
+		}
+		return false, "waiting for ECHO_SLASH in terminal.log"
+	})
+	for _, leak := range forbidden {
+		if bytes.Contains(terminalLog, []byte(leak)) {
+			t.Fatalf("terminal.log leaked %q:\n%s", leak, terminalLog)
+		}
+	}
+	if !bytes.Contains(terminalLog, []byte("ECHO_JSON=[REDACTED]")) || !bytes.Contains(terminalLog, []byte("ECHO_SLASH=[REDACTED]")) {
+		t.Fatalf("expected JSON-escaped echoes to be redacted in terminal.log:\n%s", terminalLog)
 	}
 }

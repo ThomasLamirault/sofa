@@ -5,11 +5,13 @@ import type {
   Artifact,
   Board,
   BoardFilter,
+  BulkApproveResult,
   Column,
   CreateTicketInput,
-  DeployTarget,
-  DeployTargetInput,
+  FactoryManagerConfig,
+  FactoryManagerState,
   GateDecision,
+  ManagerProposal,
   Project,
   ProjectInput,
   Skill,
@@ -22,6 +24,7 @@ import type {
   Ticket,
   UpdateAgentProfileInput,
   UpdateColumnInput,
+  UpdateFactoryManagerConfigInput,
   UpdateProjectInput,
   UpdateTicketInput,
   VaultInitResult,
@@ -121,6 +124,7 @@ export const httpSofaAPI: SofaAPI = {
       "ticket.moved",
       "ticket.archived",
       "column.updated",
+      "manager.updated",
     ];
     const handler = (ev: Event) => onEvent(ev.type);
     for (const t of types) {
@@ -224,23 +228,6 @@ export const httpSofaAPI: SofaAPI = {
     });
   },
 
-  listDeployTargets(): Promise<DeployTarget[]> {
-    return requestJSON<DeployTarget[]>("/api/deploy-targets");
-  },
-
-  createDeployTarget(input: DeployTargetInput): Promise<DeployTarget> {
-    return requestJSON<DeployTarget>("/api/deploy-targets", {
-      method: "POST",
-      body: JSON.stringify(input),
-    });
-  },
-
-  async deleteDeployTarget(id: string): Promise<void> {
-    await requestJSON(`/api/deploy-targets/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-    });
-  },
-
   updateColumn(id: string, input: UpdateColumnInput): Promise<Column> {
     return requestJSON<Column>(`/api/columns/${encodeURIComponent(id)}`, {
       method: "PATCH",
@@ -301,48 +288,97 @@ export const httpSofaAPI: SofaAPI = {
       },
     );
   },
+
+  getFactoryManager(): Promise<FactoryManagerState> {
+    return requestJSON<FactoryManagerState>("/api/manager");
+  },
+
+  updateFactoryManagerConfig(input: UpdateFactoryManagerConfigInput): Promise<FactoryManagerConfig> {
+    return requestJSON<FactoryManagerConfig>("/api/manager/config", {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    });
+  },
+
+  triggerFactoryManagerRun(): Promise<{ status: string }> {
+    return requestJSON<{ status: string }>("/api/manager/run", {
+      method: "POST",
+    });
+  },
+
+  getManagerRunLog(runId: string): Promise<{ run_id: string; log: string }> {
+    return requestJSON<{ run_id: string; log: string }>(
+      `/api/manager/runs/${encodeURIComponent(runId)}/log`,
+    );
+  },
+
+  approveManagerProposal(id: string): Promise<ManagerProposal> {
+    return requestJSON<ManagerProposal>(`/api/manager/proposals/${encodeURIComponent(id)}/approve`, {
+      method: "POST",
+    });
+  },
+
+  dismissManagerProposal(id: string): Promise<ManagerProposal> {
+    return requestJSON<ManagerProposal>(`/api/manager/proposals/${encodeURIComponent(id)}/dismiss`, {
+      method: "POST",
+    });
+  },
+
+  bulkApproveManagerProposals(ids: string[]): Promise<BulkApproveResult> {
+    return requestJSON<BulkApproveResult>("/api/manager/proposals/approve-bulk", {
+      method: "POST",
+      body: JSON.stringify({ ids }),
+    });
+  },
 };
+
+function openWebSocketTerminal(wsPath: string, onData: (chunk: string) => void): TerminalConnection {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const ws = new WebSocket(`${proto}//${window.location.host}${wsPath}`);
+  ws.binaryType = "arraybuffer";
+  const decoder = new TextDecoder("utf-8");
+  let pendingResize: { rows: number; cols: number } | null = null;
+
+  ws.onopen = () => {
+    if (pendingResize) {
+      ws.send(JSON.stringify({ type: "resize", rows: pendingResize.rows, cols: pendingResize.cols }));
+      pendingResize = null;
+    }
+  };
+
+  ws.onmessage = (ev) => {
+    if (ev.data instanceof ArrayBuffer) {
+      const text = decoder.decode(new Uint8Array(ev.data), { stream: true });
+      if (text) onData(text);
+    } else if (typeof ev.data === "string") {
+      onData(ev.data);
+    }
+  };
+
+  return {
+    sendInput(data: string) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "input", data }));
+      }
+    },
+    resize(rows: number, cols: number) {
+      if (ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "resize", rows, cols }));
+      } else {
+        pendingResize = { rows, cols };
+      }
+    },
+    close() {
+      ws.close();
+    },
+  };
+}
 
 export const wsTerminalTransport: TerminalTransport = {
   connect(ticketId: string, onData: (chunk: string) => void): TerminalConnection {
-    const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
-    const ws = new WebSocket(`${proto}//${window.location.host}/ws/tickets/${encodeURIComponent(ticketId)}/terminal`);
-    ws.binaryType = "arraybuffer";
-    const decoder = new TextDecoder("utf-8");
-    let pendingResize: { rows: number; cols: number } | null = null;
-
-    ws.onopen = () => {
-      if (pendingResize) {
-        ws.send(JSON.stringify({ type: "resize", rows: pendingResize.rows, cols: pendingResize.cols }));
-        pendingResize = null;
-      }
-    };
-
-    ws.onmessage = (ev) => {
-      if (ev.data instanceof ArrayBuffer) {
-        const text = decoder.decode(new Uint8Array(ev.data), { stream: true });
-        if (text) onData(text);
-      } else if (typeof ev.data === "string") {
-        onData(ev.data);
-      }
-    };
-
-    return {
-      sendInput(data: string) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "input", data }));
-        }
-      },
-      resize(rows: number, cols: number) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(JSON.stringify({ type: "resize", rows, cols }));
-        } else {
-          pendingResize = { rows, cols };
-        }
-      },
-      close() {
-        ws.close();
-      },
-    };
+    return openWebSocketTerminal(`/ws/tickets/${encodeURIComponent(ticketId)}/terminal`, onData);
+  },
+  connectManager(onData: (chunk: string) => void): TerminalConnection {
+    return openWebSocketTerminal("/ws/manager/terminal", onData);
   },
 };

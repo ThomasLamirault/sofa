@@ -2,8 +2,10 @@ package board
 
 import (
 	"errors"
+	"net/url"
 	"strings"
 	"time"
+	"unicode"
 )
 
 var (
@@ -70,25 +72,22 @@ func (p Priority) Valid() bool {
 }
 
 type CreateTicketInput struct {
-	Title          string   `json:"title"`
-	Description    string   `json:"description"`
-	Priority       Priority `json:"priority"`
-	Tags           []string `json:"tags"`
-	ProjectID      *string  `json:"project_id"`
-	Repository     string   `json:"repository"`
-	DeployTargetID *string  `json:"deploy_target_id"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Priority    Priority `json:"priority"`
+	Tags        []string `json:"tags"`
+	ProjectID   *string  `json:"project_id"`
+	Repository  string   `json:"repository"`
 }
 
 type UpdateTicketInput struct {
-	Title          *string   `json:"title"`
-	Description    *string   `json:"description"`
-	Priority       *Priority `json:"priority"`
-	Tags           *[]string `json:"tags"`
-	ProjectID      *string   `json:"project_id"`
-	ClearProject   bool      `json:"clear_project"`
-	Repository     *string   `json:"repository"`
-	DeployTargetID *string   `json:"deploy_target_id"`
-	ClearDeploy    bool      `json:"clear_deploy_target"`
+	Title        *string   `json:"title"`
+	Description  *string   `json:"description"`
+	Priority     *Priority `json:"priority"`
+	Tags         *[]string `json:"tags"`
+	ProjectID    *string   `json:"project_id"`
+	ClearProject bool      `json:"clear_project"`
+	Repository   *string   `json:"repository"`
 }
 
 func (in *UpdateTicketInput) NormalizeAndValidate() error {
@@ -228,7 +227,6 @@ type AgentProfileInput struct {
 	SystemPrompt     string   `json:"system_prompt"`
 	SelectedSkills   []string `json:"selected_skills"`
 	AllowedSecrets   []string `json:"allowed_secrets"`
-	DeployTargetID   *string  `json:"deploy_target_id"`
 }
 
 func (in *AgentProfileInput) NormalizeAndValidate() error {
@@ -244,31 +242,21 @@ func (in *AgentProfileInput) NormalizeAndValidate() error {
 	}
 	in.SelectedSkills = normalizeTags(in.SelectedSkills)
 	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
-	if in.DeployTargetID != nil {
-		trimmed := strings.TrimSpace(*in.DeployTargetID)
-		if trimmed == "" {
-			in.DeployTargetID = nil
-		} else {
-			in.DeployTargetID = &trimmed
-		}
-	}
 	return nil
 }
 
 type UpdateAgentProfileInput struct {
-	Name              *string   `json:"name"`
-	RunnerType        *string   `json:"runner_type"`
-	Provider          *string   `json:"provider"`
-	Model             *string   `json:"model"`
-	BaseURL           *string   `json:"base_url"`
-	APIKeySecretName  *string   `json:"api_key_secret_name"`
-	ThinkingLevel     *string   `json:"thinking_level"`
-	TokenBudget       *int      `json:"token_budget"`
-	SystemPrompt      *string   `json:"system_prompt"`
-	SelectedSkills    *[]string `json:"selected_skills"`
-	AllowedSecrets    *[]string `json:"allowed_secrets"`
-	DeployTargetID    *string   `json:"deploy_target_id"`
-	ClearDeployTarget bool      `json:"clear_deploy_target"`
+	Name             *string   `json:"name"`
+	RunnerType       *string   `json:"runner_type"`
+	Provider         *string   `json:"provider"`
+	Model            *string   `json:"model"`
+	BaseURL          *string   `json:"base_url"`
+	APIKeySecretName *string   `json:"api_key_secret_name"`
+	ThinkingLevel    *string   `json:"thinking_level"`
+	TokenBudget      *int      `json:"token_budget"`
+	SystemPrompt     *string   `json:"system_prompt"`
+	SelectedSkills   *[]string `json:"selected_skills"`
+	AllowedSecrets   *[]string `json:"allowed_secrets"`
 }
 
 type DeployTargetType string
@@ -320,6 +308,9 @@ func (in *DeployTargetInput) NormalizeAndValidate() error {
 	}
 	if in.Config == nil {
 		in.Config = map[string]any{}
+	}
+	if err := ValidateDeploymentConfig(in.Config); err != nil {
+		return err
 	}
 	in.AllowedSecrets = normalizeTags(in.AllowedSecrets)
 	in.DefaultRepository = strings.TrimSpace(in.DefaultRepository)
@@ -429,12 +420,180 @@ type GateDecision struct {
 	CreatedAt  time.Time          `json:"created_at"`
 }
 
+type ProjectDeploymentConfig struct {
+	TargetType          DeployTargetType `json:"target_type"`
+	Config              map[string]any   `json:"config"`
+	Instructions        string           `json:"instructions"`
+	RequireConfirmation *bool            `json:"require_confirmation"`
+	AllowedSecrets      []string         `json:"allowed_secrets"`
+}
+
+func (c *ProjectDeploymentConfig) NormalizeAndValidate() error {
+	if c == nil {
+		return nil
+	}
+	if !c.TargetType.Valid() {
+		return ErrInvalidInput
+	}
+	if c.Config == nil {
+		c.Config = map[string]any{}
+	}
+	if err := ValidateDeploymentConfig(c.Config); err != nil {
+		return err
+	}
+	c.Instructions = strings.TrimSpace(c.Instructions)
+	c.AllowedSecrets = normalizeTags(c.AllowedSecrets)
+	if c.RequireConfirmation == nil {
+		required := true
+		c.RequireConfirmation = &required
+	}
+	return nil
+}
+
+// ValidateDeploymentConfig rejects secret-like keys and embedded credential values
+// inside deployment connection configs (including nested objects and arrays) while
+// permitting legitimate non-secret settings such as author, auth_method, max_tokens,
+// and secret_name.
+func ValidateDeploymentConfig(config map[string]any) error {
+	for k, v := range config {
+		if isSecretConfigKey(k) {
+			return ErrInvalidInput
+		}
+		if err := validateConfigValue(v); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateConfigValue(v any) error {
+	switch val := v.(type) {
+	case string:
+		if looksLikeEmbeddedSecret(val) {
+			return ErrInvalidInput
+		}
+		return nil
+	case map[string]any:
+		return ValidateDeploymentConfig(val)
+	case []any:
+		for _, item := range val {
+			if err := validateConfigValue(item); err != nil {
+				return err
+			}
+		}
+		return nil
+	case []string:
+		for _, item := range val {
+			if looksLikeEmbeddedSecret(item) {
+				return ErrInvalidInput
+			}
+		}
+		return nil
+	default:
+		return nil
+	}
+}
+
+func isSecretConfigKey(key string) bool {
+	words := splitKeyWords(key)
+	if len(words) == 0 {
+		return false
+	}
+	joined := strings.Join(words, "_")
+	switch joined {
+	case "password", "passwd", "pwd", "passphrase", "pass",
+		"secret", "token", "bearer", "authorization",
+		"credential", "credentials", "apikey", "api_key",
+		"privatekey", "private_key", "sshkey", "ssh_key",
+		"accesskey", "access_key", "secretkey", "secret_key",
+		"clientsecret", "client_secret", "signingsecret", "signing_secret",
+		"authtoken", "auth_token", "accesstoken", "access_token",
+		"refreshtoken", "refresh_token", "idtoken", "id_token",
+		"sessiontoken", "session_token", "apitoken", "api_token",
+		"bearertoken", "bearer_token":
+		return true
+	}
+
+	last := words[len(words)-1]
+	switch last {
+	case "password", "passwd", "pwd", "passphrase", "secret", "token", "bearer", "credential", "credentials", "authorization":
+		return true
+	case "pass":
+		return len(words) >= 2
+	case "key":
+		if len(words) >= 2 {
+			switch words[len(words)-2] {
+			case "api", "private", "ssh", "access", "secret", "signing", "auth", "master", "encryption":
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitKeyWords(key string) []string {
+	var words []string
+	var cur []rune
+	runes := []rune(strings.TrimSpace(key))
+	flush := func() {
+		if len(cur) > 0 {
+			words = append(words, strings.ToLower(string(cur)))
+			cur = cur[:0]
+		}
+	}
+	for i, r := range runes {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+			flush()
+			continue
+		}
+		if i > 0 && unicode.IsUpper(r) && len(cur) > 0 {
+			prev := runes[i-1]
+			nextLower := i+1 < len(runes) && unicode.IsLower(runes[i+1])
+			if unicode.IsLower(prev) || unicode.IsDigit(prev) || (unicode.IsUpper(prev) && nextLower) {
+				flush()
+			}
+		}
+		cur = append(cur, r)
+	}
+	flush()
+	return words
+}
+
+func looksLikeEmbeddedSecret(value string) bool {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.Contains(lower, "-----begin ") {
+		return true
+	}
+	for _, prefix := range []string{"ghp_", "gho_", "ghs_", "ghu_", "github_pat_", "xoxb-", "xoxp-", "xoxa-", "xoxs-", "sk-", "aiza", "ya29."} {
+		if strings.HasPrefix(lower, prefix) {
+			return true
+		}
+	}
+	if strings.HasPrefix(strings.ToUpper(trimmed), "AKIA") && len(trimmed) >= 16 {
+		return true
+	}
+	if strings.HasPrefix(lower, "bearer ") || strings.Contains(lower, "password=") || strings.Contains(lower, "token=") {
+		return true
+	}
+	if parsed, err := url.Parse(trimmed); err == nil && parsed.Scheme != "" && parsed.User != nil {
+		if _, hasPass := parsed.User.Password(); hasPass {
+			return true
+		}
+	}
+	return false
+}
+
 type Project struct {
 	ID                    string                   `json:"id"`
 	Name                  string                   `json:"name"`
 	Description           string                   `json:"description"`
 	Repository            string                   `json:"repository"`
 	DefaultDeployTargetID *string                  `json:"default_deploy_target_id,omitempty"`
+	DeploymentConfig      *ProjectDeploymentConfig `json:"deployment_config,omitempty"`
 	VariableNames         []string                 `json:"variable_names"`
 	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
 	CreatedAt             time.Time                `json:"created_at"`
@@ -442,11 +601,11 @@ type Project struct {
 }
 
 type ProjectInput struct {
-	Name                  string                   `json:"name"`
-	Description           string                   `json:"description"`
-	Repository            string                   `json:"repository"`
-	DefaultDeployTargetID *string                  `json:"default_deploy_target_id"`
-	TransitionGates       map[Stage]TransitionGate `json:"transition_gates"`
+	Name             string                   `json:"name"`
+	Description      string                   `json:"description"`
+	Repository       string                   `json:"repository"`
+	DeploymentConfig *ProjectDeploymentConfig `json:"deployment_config"`
+	TransitionGates  map[Stage]TransitionGate `json:"transition_gates"`
 }
 
 func (in *ProjectInput) NormalizeAndValidate() error {
@@ -456,8 +615,8 @@ func (in *ProjectInput) NormalizeAndValidate() error {
 	if in.Name == "" {
 		return ErrInvalidInput
 	}
-	if in.DefaultDeployTargetID != nil && strings.TrimSpace(*in.DefaultDeployTargetID) == "" {
-		in.DefaultDeployTargetID = nil
+	if err := in.DeploymentConfig.NormalizeAndValidate(); err != nil {
+		return err
 	}
 	normGates, err := NormalizeTransitionGates(in.TransitionGates)
 	if err != nil {
@@ -468,12 +627,12 @@ func (in *ProjectInput) NormalizeAndValidate() error {
 }
 
 type UpdateProjectInput struct {
-	Name                  *string                   `json:"name"`
-	Description           *string                   `json:"description"`
-	Repository            *string                   `json:"repository"`
-	DefaultDeployTargetID *string                   `json:"default_deploy_target_id"`
-	ClearDeployTarget     bool                      `json:"clear_deploy_target"`
-	TransitionGates       *map[Stage]TransitionGate `json:"transition_gates"`
+	Name             *string                   `json:"name"`
+	Description      *string                   `json:"description"`
+	Repository       *string                   `json:"repository"`
+	DeploymentConfig *ProjectDeploymentConfig  `json:"deployment_config"`
+	ClearDeployment  bool                      `json:"clear_deployment"`
+	TransitionGates  *map[Stage]TransitionGate `json:"transition_gates"`
 }
 
 func SanitizeEnvName(name string) string {
@@ -564,4 +723,189 @@ type StageRun struct {
 	ErrorMessage   string          `json:"error_message,omitempty"`
 	StartedAt      time.Time       `json:"started_at"`
 	EndedAt        *time.Time      `json:"ended_at,omitempty"`
+}
+
+const (
+	TagNeedsReview         = "Needs review"
+	TagManagerCancellation = "manager cancellation"
+)
+
+type ManagerTrigger string
+
+const (
+	ManagerTriggerPeriodic ManagerTrigger = "periodic"
+	ManagerTriggerDone     ManagerTrigger = "done"
+	ManagerTriggerManual   ManagerTrigger = "manual"
+)
+
+type ManagerRunStatus string
+
+const (
+	ManagerStatusIdle         ManagerRunStatus = "idle"
+	ManagerStatusRunning      ManagerRunStatus = "running"
+	ManagerStatusWaitingInput ManagerRunStatus = "waiting_input"
+	ManagerStatusReady        ManagerRunStatus = "ready"
+	ManagerStatusUnchanged    ManagerRunStatus = "unchanged"
+	ManagerStatusFailed       ManagerRunStatus = "failed"
+	ManagerStatusCancelled    ManagerRunStatus = "cancelled"
+)
+
+type ProposalKind string
+
+const (
+	ProposalKindArchiveTicket ProposalKind = "archive_ticket"
+	ProposalKindNeedsReview   ProposalKind = "needs_review"
+	ProposalKindOrphanCleanup ProposalKind = "orphan_cleanup"
+)
+
+func (k ProposalKind) Valid() bool {
+	switch k {
+	case ProposalKindArchiveTicket, ProposalKindNeedsReview, ProposalKindOrphanCleanup:
+		return true
+	default:
+		return false
+	}
+}
+
+type ProposalStatus string
+
+const (
+	ProposalStatusPending   ProposalStatus = "pending"
+	ProposalStatusApproved  ProposalStatus = "approved"
+	ProposalStatusDismissed ProposalStatus = "dismissed"
+)
+
+func (s ProposalStatus) Valid() bool {
+	switch s {
+	case ProposalStatusPending, ProposalStatusApproved, ProposalStatusDismissed:
+		return true
+	default:
+		return false
+	}
+}
+
+type FactoryManagerConfig struct {
+	Enabled          bool       `json:"enabled"`
+	AgentProfileID   *string    `json:"agent_profile_id,omitempty"`
+	AgentProfileName string     `json:"agent_profile_name,omitempty"`
+	IntervalSeconds  int        `json:"interval_seconds"`
+	CheckOnDone      bool       `json:"check_on_done"`
+	SystemPrompt     string     `json:"system_prompt"`
+	LastStateHash    string     `json:"last_state_hash,omitempty"`
+	LastCheckedAt    *time.Time `json:"last_checked_at,omitempty"`
+	NextCheckAt      *time.Time `json:"next_check_at,omitempty"`
+	UpdatedAt        time.Time  `json:"updated_at"`
+}
+
+type UpdateFactoryManagerConfigInput struct {
+	Enabled         *bool   `json:"enabled"`
+	AgentProfileID  *string `json:"agent_profile_id"`
+	ClearProfile    bool    `json:"clear_profile"`
+	IntervalSeconds *int    `json:"interval_seconds"`
+	CheckOnDone     *bool   `json:"check_on_done"`
+	SystemPrompt    *string `json:"system_prompt"`
+}
+
+func (in *UpdateFactoryManagerConfigInput) NormalizeAndValidate() error {
+	if in.IntervalSeconds != nil && *in.IntervalSeconds < 0 {
+		return ErrInvalidInput
+	}
+	if in.AgentProfileID != nil {
+		trimmed := strings.TrimSpace(*in.AgentProfileID)
+		if trimmed == "" {
+			in.AgentProfileID = nil
+			in.ClearProfile = true
+		} else {
+			in.AgentProfileID = &trimmed
+		}
+	}
+	return nil
+}
+
+type ManagerRun struct {
+	ID              string           `json:"id"`
+	Trigger         ManagerTrigger   `json:"trigger"`
+	TriggerTicketID *string          `json:"trigger_ticket_id,omitempty"`
+	Status          ManagerRunStatus `json:"status"`
+	StateHash       string           `json:"state_hash,omitempty"`
+	Summary         string           `json:"summary"`
+	AuditReport     string           `json:"audit_report,omitempty"`
+	TokensIn        int              `json:"tokens_in"`
+	TokensOut       int              `json:"tokens_out"`
+	ErrorMessage    string           `json:"error_message,omitempty"`
+	StartedAt       time.Time        `json:"started_at"`
+	FinishedAt      *time.Time       `json:"finished_at,omitempty"`
+}
+
+type ManagerProposal struct {
+	ID           string         `json:"id"`
+	ManagerRunID *string        `json:"manager_run_id,omitempty"`
+	Kind         ProposalKind   `json:"kind"`
+	Status       ProposalStatus `json:"status"`
+	Fingerprint  string         `json:"fingerprint"`
+	Title        string         `json:"title"`
+	Reason       string         `json:"reason"`
+	TicketID     *string        `json:"ticket_id,omitempty"`
+	TicketTitle  string         `json:"ticket_title,omitempty"`
+	TicketStage  Stage          `json:"ticket_stage,omitempty"`
+	ProjectID    *string        `json:"project_id,omitempty"`
+	ProjectName  string         `json:"project_name,omitempty"`
+	Repository   string         `json:"repository,omitempty"`
+	BranchName   string         `json:"branch_name,omitempty"`
+	WorktreePath string         `json:"worktree_path,omitempty"`
+	WorkflowID   string         `json:"workflow_id,omitempty"`
+	Metadata     map[string]any `json:"metadata,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	ResolvedAt   *time.Time     `json:"resolved_at,omitempty"`
+}
+
+type CreateManagerProposalInput struct {
+	ManagerRunID *string        `json:"manager_run_id"`
+	Kind         ProposalKind   `json:"kind"`
+	Fingerprint  string         `json:"fingerprint"`
+	Title        string         `json:"title"`
+	Reason       string         `json:"reason"`
+	TicketID     *string        `json:"ticket_id"`
+	ProjectID    *string        `json:"project_id"`
+	Repository   string         `json:"repository"`
+	BranchName   string         `json:"branch_name"`
+	WorktreePath string         `json:"worktree_path"`
+	WorkflowID   string         `json:"workflow_id"`
+	Metadata     map[string]any `json:"metadata"`
+}
+
+func (in *CreateManagerProposalInput) NormalizeAndValidate() error {
+	if !in.Kind.Valid() {
+		return ErrInvalidInput
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	in.Reason = strings.TrimSpace(in.Reason)
+	in.Fingerprint = strings.TrimSpace(in.Fingerprint)
+	in.Repository = strings.TrimSpace(in.Repository)
+	in.BranchName = strings.TrimSpace(in.BranchName)
+	in.WorktreePath = strings.TrimSpace(in.WorktreePath)
+	in.WorkflowID = strings.TrimSpace(in.WorkflowID)
+	if in.Title == "" {
+		return ErrInvalidInput
+	}
+	if in.Kind == ProposalKindArchiveTicket || in.Kind == ProposalKindNeedsReview {
+		if in.TicketID == nil || strings.TrimSpace(*in.TicketID) == "" {
+			return ErrInvalidInput
+		}
+	}
+	if in.Kind == ProposalKindOrphanCleanup {
+		if in.BranchName == "" && in.WorktreePath == "" && in.WorkflowID == "" {
+			return ErrInvalidInput
+		}
+	}
+	return nil
+}
+
+type FactoryManagerState struct {
+	Config       FactoryManagerConfig `json:"config"`
+	Status       ManagerRunStatus     `json:"status"`
+	ActiveRunID  string               `json:"active_run_id,omitempty"`
+	PendingCheck bool                 `json:"pending_check"`
+	Runs         []ManagerRun         `json:"runs"`
+	Proposals    []ManagerProposal    `json:"proposals"`
 }

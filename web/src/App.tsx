@@ -9,8 +9,9 @@ import {
   type DragEndEvent,
 } from "@dnd-kit/core";
 import { CSS } from "@dnd-kit/utilities";
-import { Archive, ArrowLeft, Download, ExternalLink, FolderKanban, Lock, Plus, Settings, Terminal as TerminalIcon, X } from "lucide-react";
+import { Archive, ArrowLeft, ArrowUp, Download, ExternalLink, FolderKanban, Lock, Plus, Settings, Terminal as TerminalIcon, X } from "lucide-react";
 import { httpSofaAPI, wsTerminalTransport } from "./api";
+import { FactoryManagerBar } from "./FactoryManagerBar";
 import { ProjectsPanel } from "./ProjectsPanel";
 import { SettingsPanel } from "./SettingsPanel";
 import { TerminalDrawer } from "./TerminalDrawer";
@@ -19,8 +20,8 @@ import type {
   Board,
   BoardFilter,
   Column,
-  DeployTarget,
   ExecutionStatus,
+  FactoryManagerState,
   GateDecision,
   Priority,
   Project,
@@ -29,12 +30,25 @@ import type {
   StageRun,
   TerminalTransport,
   Ticket,
+  UpdateFactoryManagerConfigInput,
   VaultStatus,
 } from "./types";
 
 interface AppProps {
   api?: SofaAPI;
   terminalTransport?: TerminalTransport;
+}
+
+type Theme = "dark" | "light";
+const THEME_STORAGE_KEY = "sofa-theme";
+
+function getInitialTheme(): Theme {
+  try {
+    const storedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
+    return storedTheme === "light" || storedTheme === "dark" ? storedTheme : "dark";
+  } catch {
+    return "dark";
+  }
 }
 
 const ALL_STAGES: { value: Stage; label: string }[] = [
@@ -61,6 +75,16 @@ const STATUS_STYLES: Record<ExecutionStatus, string> = {
   failed: "bg-rose-500/20 text-rose-300",
   cancelled: "bg-slate-700 text-slate-400",
 };
+
+const COLUMN_STATUS_ORDER: { status: ExecutionStatus; label: string }[] = [
+  { status: "running", label: "running" },
+  { status: "waiting_input", label: "waiting" },
+  { status: "queued", label: "queued" },
+  { status: "ready", label: "ready" },
+  { status: "failed", label: "failed" },
+  { status: "cancelled", label: "cancelled" },
+  { status: "idle", label: "idle" },
+];
 
 function TicketTile({
   ticket,
@@ -97,22 +121,35 @@ function TicketTile({
           {ticket.priority}
         </span>
       </div>
-      {ticket.project_name && (
+      {ticket.project_name ? (
         <div className="mt-1.5 inline-flex items-center gap-1 rounded bg-indigo-500/15 px-1.5 py-0.5 text-[11px] font-medium text-indigo-300">
           <FolderKanban className="h-3 w-3" />
           {ticket.project_name}
         </div>
+      ) : (
+        ticket.repository && (
+          <p className="mt-1.5 truncate text-xs text-slate-400">{ticket.repository}</p>
+        )
       )}
       {ticket.tags.length > 0 && (
         <div className="mt-2 flex flex-wrap gap-1">
-          {ticket.tags.map((tag) => (
-            <span
-              key={tag}
-              className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300"
-            >
-              {tag}
-            </span>
-          ))}
+          {ticket.tags.map((tag) => {
+            const lower = tag.toLowerCase();
+            const tagStyle =
+              lower === "manager cancellation"
+                ? "border border-rose-500/40 bg-rose-500/15 text-rose-300"
+                : lower === "needs review"
+                  ? "border border-amber-500/40 bg-amber-500/15 text-amber-300"
+                  : "bg-slate-800 text-slate-300";
+            return (
+              <span
+                key={tag}
+                className={`rounded px-1.5 py-0.5 text-[11px] ${tagStyle}`}
+              >
+                {tag}
+              </span>
+            );
+          })}
         </div>
       )}
       {(ticket.test_metrics || ticket.pr_url) && (
@@ -184,6 +221,16 @@ function BoardColumn({
   onOpenSettings: () => void;
 }) {
   const { setNodeRef, isOver } = useDroppable({ id: column.stage });
+  const statusCounts = useMemo(() => {
+    const counts: Partial<Record<ExecutionStatus, number>> = {};
+    for (const t of column.tickets) {
+      counts[t.execution_status] = (counts[t.execution_status] ?? 0) + 1;
+    }
+    return COLUMN_STATUS_ORDER.map((entry) => ({
+      ...entry,
+      count: counts[entry.status] ?? 0,
+    })).filter((entry) => entry.count > 0);
+  }, [column.tickets]);
   const runningCount = column.tickets.filter(
     (t) => t.execution_status === "running" || t.execution_status === "waiting_input",
   ).length;
@@ -196,7 +243,7 @@ function BoardColumn({
         isOver ? "border-indigo-400 bg-indigo-950/30" : "border-slate-800"
       }`}
     >
-      <header className="mb-3 space-y-1">
+      <header className="mb-3 space-y-1.5">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-2">
             <h2 className="text-sm font-semibold tracking-wide text-slate-100">{column.name}</h2>
@@ -218,15 +265,26 @@ function BoardColumn({
             </button>
           </div>
         </div>
-        {column.agent_profile_name ? (
+        {statusCounts.length > 0 && (
+          <div
+            aria-label={`${column.name} status counts`}
+            className="flex flex-wrap gap-1"
+          >
+            {statusCounts.map(({ status, label, count }) => (
+              <span
+                key={status}
+                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${STATUS_STYLES[status]}`}
+              >
+                {count} {label}
+              </span>
+            ))}
+          </div>
+        )}
+        {column.agent_profile_name && (
           <p className="truncate rounded bg-indigo-500/10 px-2 py-0.5 text-[11px] font-medium text-indigo-300">
             {column.agent_profile_name}
           </p>
-        ) : column.stage !== "draft" && column.stage !== "done" ? (
-          <p className="truncate rounded bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-300/80">
-            No Agent Profile assigned
-          </p>
-        ) : null}
+        )}
       </header>
       <div className="flex flex-1 flex-col gap-2.5">
         {column.tickets.map((ticket) => (
@@ -246,13 +304,16 @@ export default function App({
   api = httpSofaAPI,
   terminalTransport = wsTerminalTransport,
 }: AppProps) {
+  const [theme, setTheme] = useState<Theme>(getInitialTheme);
   const [board, setBoard] = useState<Board | null>(null);
   const [view, setView] = useState<"board" | "projects" | "archive" | "settings">("board");
   const [archivedTickets, setArchivedTickets] = useState<Ticket[]>([]);
   const [vaultStatus, setVaultStatus] = useState<VaultStatus | null>(null);
-  const [deployTargets, setDeployTargets] = useState<DeployTarget[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [managerState, setManagerState] = useState<FactoryManagerState | null>(null);
   const [terminalTicketId, setTerminalTicketId] = useState<string | null>(null);
+  const [managerTerminalOpen, setManagerTerminalOpen] = useState(false);
+  const [terminalScrollNonce, setTerminalScrollNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
 
@@ -268,7 +329,6 @@ export default function App({
   const [priority, setPriority] = useState<Priority>("medium");
   const [createProjectId, setCreateProjectId] = useState("");
   const [tagsText, setTagsText] = useState("");
-  const [createDeployTargetId, setCreateDeployTargetId] = useState("");
 
   // Selected ticket detail modal
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
@@ -282,7 +342,6 @@ export default function App({
   const [editPriority, setEditPriority] = useState<Priority>("medium");
   const [editProjectId, setEditProjectId] = useState("");
   const [editTagsText, setEditTagsText] = useState("");
-  const [editDeployTargetId, setEditDeployTargetId] = useState("");
 
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
@@ -325,19 +384,20 @@ export default function App({
     }
   }, [api]);
 
-  const refreshDeployTargets = useCallback(async () => {
-    try {
-      setDeployTargets(await api.listDeployTargets());
-    } catch {
-      // Ignore if endpoint unavailable
-    }
-  }, [api]);
-
   const refreshProjects = useCallback(async () => {
     try {
       setProjects(await api.listProjects());
     } catch {
       // Ignore if endpoint unavailable
+    }
+  }, [api]);
+
+  const refreshManager = useCallback(async () => {
+    if (!api.getFactoryManager) return;
+    try {
+      setManagerState(await api.getFactoryManager());
+    } catch {
+      // Ignore if Factory Manager endpoint unavailable
     }
   }, [api]);
 
@@ -347,9 +407,9 @@ export default function App({
 
   useEffect(() => {
     void refreshVaultStatus();
-    void refreshDeployTargets();
     void refreshProjects();
-  }, [refreshVaultStatus, refreshDeployTargets, refreshProjects]);
+    void refreshManager();
+  }, [refreshVaultStatus, refreshProjects, refreshManager]);
 
   useEffect(() => {
     if (view === "archive") {
@@ -360,11 +420,12 @@ export default function App({
   useEffect(() => {
     return api.subscribeEvents(() => {
       void refreshBoard();
+      void refreshManager();
       if (view === "archive") {
         void refreshArchive();
       }
     });
-  }, [api, refreshBoard, refreshArchive, view]);
+  }, [api, refreshBoard, refreshManager, refreshArchive, view]);
 
   const knownTags = useMemo(() => {
     const set = new Set<string>();
@@ -383,7 +444,6 @@ export default function App({
     setEditPriority(ticket.priority);
     setEditProjectId(ticket.project_id ?? "");
     setEditTagsText(ticket.tags.join(", "));
-    setEditDeployTargetId(ticket.deploy_target_id ?? "");
     setSelectedArtifacts([]);
     setSelectedRuns([]);
     setSelectedDecisions([]);
@@ -431,10 +491,6 @@ export default function App({
 
   const handleSelectCreateProject = (projectId: string) => {
     setCreateProjectId(projectId);
-    const proj = projects.find((p) => p.id === projectId);
-    if (proj?.default_deploy_target_id && !createDeployTargetId) {
-      setCreateDeployTargetId(proj.default_deploy_target_id);
-    }
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -449,14 +505,12 @@ export default function App({
       priority,
       project_id: createProjectId || undefined,
       tags,
-      deploy_target_id: createDeployTargetId || undefined,
     });
     setTitle("");
     setDescription("");
     setPriority("medium");
     setCreateProjectId("");
     setTagsText("");
-    setCreateDeployTargetId("");
     setCreateOpen(false);
     await refreshBoard();
   };
@@ -475,8 +529,6 @@ export default function App({
       project_id: editProjectId || undefined,
       clear_project: !editProjectId,
       tags,
-      deploy_target_id: editDeployTargetId || undefined,
-      clear_deploy_target: !editDeployTargetId,
     });
     setSelectedTicket(updated);
     await refreshBoard();
@@ -489,6 +541,68 @@ export default function App({
     await refreshBoard();
   };
 
+  const handleUpdateManagerConfig = async (input: UpdateFactoryManagerConfigInput) => {
+    if (!api.updateFactoryManagerConfig) return;
+    try {
+      await api.updateFactoryManagerConfig(input);
+      await refreshManager();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update Factory Manager config");
+    }
+  };
+
+  const handleTriggerManagerRun = async () => {
+    if (!api.triggerFactoryManagerRun) return;
+    try {
+      await api.triggerFactoryManagerRun();
+      await refreshManager();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to trigger Factory Manager check");
+    }
+  };
+
+  const handleApproveManagerProposal = async (id: string) => {
+    if (!api.approveManagerProposal) return;
+    try {
+      await api.approveManagerProposal(id);
+      await Promise.all([refreshBoard(), refreshManager()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to approve proposal");
+    }
+  };
+
+  const handleDismissManagerProposal = async (id: string) => {
+    if (!api.dismissManagerProposal) return;
+    try {
+      await api.dismissManagerProposal(id);
+      await Promise.all([refreshBoard(), refreshManager()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to dismiss proposal");
+    }
+  };
+
+  const handleBulkApproveManagerProposals = async (ids: string[]) => {
+    if (!api.bulkApproveManagerProposals) return;
+    try {
+      await api.bulkApproveManagerProposals(ids);
+      await Promise.all([refreshBoard(), refreshManager()]);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to bulk approve proposals");
+    }
+  };
+
+  const openTicketTerminal = (ticket: Ticket) => {
+    setManagerTerminalOpen(false);
+    setTerminalTicketId(ticket.id);
+    setTerminalScrollNonce((n) => n + 1);
+  };
+
+  const openManagerTerminal = () => {
+    setTerminalTicketId(null);
+    setManagerTerminalOpen(true);
+    setTerminalScrollNonce((n) => n + 1);
+  };
+
   const handleArchiveSelected = async () => {
     if (!selectedTicket) return;
     await api.archiveTicket(selectedTicket.id);
@@ -499,8 +613,16 @@ export default function App({
     }
   };
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(THEME_STORAGE_KEY, theme);
+    } catch {
+      // Keep the in-memory preference active when storage is unavailable.
+    }
+  }, [theme]);
+
   return (
-    <div className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
+    <div data-theme={theme} className="flex min-h-screen flex-col bg-slate-950 text-slate-100">
       <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 px-6 py-3.5">
         <div className="flex items-center gap-3">
           <h1 className="text-lg font-bold tracking-tight text-white">SoFa</h1>
@@ -577,24 +699,6 @@ export default function App({
 
           <button
             type="button"
-            onClick={() => setView((v) => (v === "projects" ? "board" : "projects"))}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
-          >
-            {view === "projects" ? (
-              <>
-                <ArrowLeft className="h-4 w-4" />
-                Back to Board
-              </>
-            ) : (
-              <>
-                <FolderKanban className="h-4 w-4" />
-                Projects
-              </>
-            )}
-          </button>
-
-          <button
-            type="button"
             onClick={() => setView((v) => (v === "archive" ? "board" : "archive"))}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-slate-900 px-3 py-1.5 text-sm font-medium text-slate-200 hover:bg-slate-800"
           >
@@ -625,6 +729,24 @@ export default function App({
               <>
                 <Settings className="h-4 w-4" />
                 Settings
+              </>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setView((v) => (v === "projects" ? "board" : "projects"))}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/15 px-3 py-1.5 text-sm font-medium text-indigo-200 hover:bg-indigo-500/25"
+          >
+            {view === "projects" ? (
+              <>
+                <ArrowLeft className="h-4 w-4" />
+                Back to Board
+              </>
+            ) : (
+              <>
+                <FolderKanban className="h-4 w-4" />
+                Projects
               </>
             )}
           </button>
@@ -670,7 +792,6 @@ export default function App({
         {view === "projects" ? (
           <ProjectsPanel
             api={api}
-            deployTargets={deployTargets}
             vaultStatus={vaultStatus}
             onProjectsChanged={async () => {
               await refreshProjects();
@@ -685,6 +806,8 @@ export default function App({
             vaultStatus={vaultStatus}
             onRefreshBoard={refreshBoard}
             onRefreshVaultStatus={refreshVaultStatus}
+            theme={theme}
+            onThemeChange={setTheme}
           />
         ) : view === "archive" ? (
           <section aria-label="Archive" className="mx-auto max-w-4xl space-y-3">
@@ -723,12 +846,7 @@ export default function App({
                     </div>
                     <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
                       <div className="flex flex-wrap items-center gap-2">
-                        {ticket.project_name && (
-                          <span className="inline-flex items-center gap-1 rounded bg-indigo-500/15 px-1.5 py-0.5 text-indigo-300">
-                            <FolderKanban className="h-3 w-3" />
-                            {ticket.project_name}
-                          </span>
-                        )}
+                        {ticket.repository && <span>{ticket.repository}</span>}
                         {ticket.tags.map((tag) => (
                           <span key={tag} className="rounded bg-slate-800 px-1.5 py-0.5 text-slate-300">
                             {tag}
@@ -756,31 +874,64 @@ export default function App({
             )}
           </section>
         ) : board ? (
-          <DndContext sensors={sensors} onDragEnd={(ev) => void handleDragEnd(ev)}>
-            <div className="flex gap-4">
-              {board.columns.map((column) => (
-                <BoardColumn
-                  key={column.id}
-                  column={column}
-                  onSelectTicket={openTicketDetail}
-                  onOpenTerminal={(t) => setTerminalTicketId(t.id)}
-                  onOpenSettings={() => setView("settings")}
-                />
-              ))}
-            </div>
-          </DndContext>
+          <>
+            {managerState && (
+              <FactoryManagerBar
+                state={managerState}
+                onUpdateConfig={handleUpdateManagerConfig}
+                onTriggerRun={handleTriggerManagerRun}
+                onApproveProposal={handleApproveManagerProposal}
+                onDismissProposal={handleDismissManagerProposal}
+                onBulkApprove={handleBulkApproveManagerProposals}
+                onOpenTerminal={() => {
+                  if (managerTerminalOpen) {
+                    setManagerTerminalOpen(false);
+                  } else {
+                    openManagerTerminal();
+                  }
+                }}
+                onOpenSettings={() => setView("settings")}
+                terminalOpen={managerTerminalOpen}
+              />
+            )}
+            <DndContext sensors={sensors} onDragEnd={(ev) => void handleDragEnd(ev)}>
+              <div className="flex gap-4">
+                {board.columns.map((column) => (
+                  <BoardColumn
+                    key={column.id}
+                    column={column}
+                    onSelectTicket={openTicketDetail}
+                    onOpenTerminal={openTicketTerminal}
+                    onOpenSettings={() => setView("settings")}
+                  />
+                ))}
+              </div>
+            </DndContext>
+          </>
         ) : (
           <p className="text-sm text-slate-400">Loading board...</p>
         )}
       </main>
 
-      {view === "board" && terminalTicket && (
+      {view === "board" && managerTerminalOpen && managerState && (
+        <TerminalDrawer
+          managerState={managerState}
+          scrollNonce={terminalScrollNonce}
+          transport={terminalTransport}
+          onTriggerManagerRun={handleTriggerManagerRun}
+          onClose={() => setManagerTerminalOpen(false)}
+        />
+      )}
+
+      {view === "board" && !managerTerminalOpen && terminalTicket && (
         <TerminalDrawer
           ticket={terminalTicket}
           runId={terminalRunId}
+          scrollNonce={terminalScrollNonce}
           artifacts={terminalArtifacts}
           transport={terminalTransport}
           onRerun={handleRerunTicket}
+          onSwitchToManager={managerState ? openManagerTerminal : undefined}
           onClose={() => setTerminalTicketId(null)}
         />
       )}
@@ -882,26 +1033,6 @@ export default function App({
                   ))}
                 </select>
               </div>
-              {deployTargets.length > 0 && (
-                <div>
-                  <label htmlFor="ticket-deploy-target" className="block text-xs font-medium text-slate-300">
-                    Deploy Target
-                  </label>
-                  <select
-                    id="ticket-deploy-target"
-                    value={createDeployTargetId}
-                    onChange={(e) => setCreateDeployTargetId(e.target.value)}
-                    className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                  >
-                    <option value="">None</option>
-                    {deployTargets.map((dt) => (
-                      <option key={dt.id} value={dt.id}>
-                        {dt.name} ({dt.target_type})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -1037,24 +1168,6 @@ export default function App({
                   />
                 </div>
               </div>
-              <div>
-                <label htmlFor="edit-deploy-target" className="block text-xs font-medium text-slate-300">
-                  Deploy Target
-                </label>
-                <select
-                  id="edit-deploy-target"
-                  value={editDeployTargetId}
-                  onChange={(e) => setEditDeployTargetId(e.target.value)}
-                  className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
-                >
-                  <option value="">None</option>
-                  {deployTargets.map((dt) => (
-                    <option key={dt.id} value={dt.id}>
-                      {dt.name} ({dt.target_type})
-                    </option>
-                  ))}
-                </select>
-              </div>
               {selectedRuns.length > 0 && (
                 <div className="space-y-1.5 border-t border-slate-800 pt-3">
                   <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-400">
@@ -1154,6 +1267,15 @@ export default function App({
           </div>
         </div>
       )}
+      <button
+        type="button"
+        aria-label="Scroll to top"
+        title="Back to top"
+        onClick={() => window.scrollTo?.({ top: 0, behavior: "smooth" })}
+        className="fixed bottom-5 right-5 z-40 inline-flex h-10 w-10 items-center justify-center rounded-full border border-indigo-500/40 bg-slate-900/90 text-slate-200 shadow-lg backdrop-blur transition hover:border-indigo-400 hover:bg-indigo-600 hover:text-white"
+      >
+        <ArrowUp className="h-4 w-4" />
+      </button>
     </div>
   );
 }

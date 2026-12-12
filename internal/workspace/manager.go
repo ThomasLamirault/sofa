@@ -185,12 +185,17 @@ func (m *Manager) SessionsDir(ticketID string) string {
 }
 
 func (m *Manager) CleanupWorkspace(ticketID string) error {
+	return m.CleanupWorkspaceWithOptions(ticketID, "", false)
+}
+
+func (m *Manager) CleanupWorkspaceWithOptions(ticketID, branchName string, deleteBranch bool) error {
 	ticketDir := filepath.Join(m.dataDir, "tickets", ticketID)
 	repoDir := filepath.Join(ticketDir, "repo")
 	baseFile := filepath.Join(ticketDir, "base-repo.txt")
 
+	var baseRepoDir string
 	if raw, err := os.ReadFile(baseFile); err == nil {
-		baseRepoDir := strings.TrimSpace(string(raw))
+		baseRepoDir = strings.TrimSpace(string(raw))
 		if baseRepoDir != "" {
 			_ = runGitCmd(context.Background(), baseRepoDir, nil, "worktree", "remove", "--force", repoDir)
 			_ = runGitCmd(context.Background(), baseRepoDir, nil, "worktree", "prune")
@@ -200,7 +205,77 @@ func (m *Manager) CleanupWorkspace(ticketID string) error {
 	if err := os.RemoveAll(repoDir); err != nil {
 		return fmt.Errorf("remove workspace %s: %w", repoDir, err)
 	}
+	if deleteBranch && baseRepoDir != "" && strings.TrimSpace(branchName) != "" {
+		_ = m.DeleteLocalBranch(baseRepoDir, branchName)
+	}
 	return nil
+}
+
+func (m *Manager) DeleteLocalBranch(repoDir, branchName string) error {
+	branch := strings.TrimSpace(branchName)
+	if repoDir == "" || branch == "" || branch == "main" || branch == "master" {
+		return fmt.Errorf("refusing to delete protected or empty branch %q", branch)
+	}
+	expanded := ExpandHome(repoDir)
+	return runGitCmd(context.Background(), expanded, nil, "branch", "-D", branch)
+}
+
+func (m *Manager) RemoveOrphanWorktree(repoDir, worktreePath string) error {
+	wt := strings.TrimSpace(worktreePath)
+	if wt == "" {
+		return fmt.Errorf("empty worktree path")
+	}
+	if repoDir != "" {
+		expanded := ExpandHome(repoDir)
+		_ = runGitCmd(context.Background(), expanded, nil, "worktree", "remove", "--force", wt)
+		_ = runGitCmd(context.Background(), expanded, nil, "worktree", "prune")
+	}
+	if err := os.RemoveAll(wt); err != nil {
+		return fmt.Errorf("remove worktree %s: %w", wt, err)
+	}
+	return nil
+}
+
+func (m *Manager) ManagerRunDir(runID string) (string, error) {
+	dir := filepath.Join(m.dataDir, "manager", "runs", runID)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create manager run dir: %w", err)
+	}
+	return dir, nil
+}
+
+func (m *Manager) ManagerSessionsDir() string {
+	return filepath.Join(m.dataDir, "manager", "sessions")
+}
+
+func (m *Manager) RemoveManagerRunDir(runID string) {
+	if strings.TrimSpace(runID) == "" {
+		return
+	}
+	_ = os.RemoveAll(filepath.Join(m.dataDir, "manager", "runs", runID))
+}
+
+func (m *Manager) ResolveLocalRepoDir(repo, reposRoot string) string {
+	trimmed := strings.TrimSpace(repo)
+	if trimmed == "" {
+		return ""
+	}
+	if IsRemoteURL(trimmed) {
+		baseRoot := strings.TrimSpace(reposRoot)
+		if baseRoot == "" {
+			baseRoot = filepath.Join(m.dataDir, "repositories")
+		}
+		dir := filepath.Join(ExpandHome(baseRoot), repoDirNameFromURL(trimmed))
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
+		}
+		return ""
+	}
+	dir := ExpandHome(trimmed)
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		return dir
+	}
+	return ""
 }
 
 func BranchName(ticketID, title string) string {

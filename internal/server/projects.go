@@ -26,6 +26,10 @@ func (s *Server) handleListProjects(w http.ResponseWriter, r *http.Request) {
 		writeStoreError(w, err)
 		return
 	}
+	secrets := s.bestEffortVaultSecretValues(r.Context())
+	for i := range items {
+		items[i] = redactProject(items[i], secrets)
+	}
 	writeJSON(w, http.StatusOK, items)
 }
 
@@ -39,12 +43,17 @@ func (s *Server) handleCreateProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	secrets := s.bestEffortVaultSecretValues(r.Context())
+	if in.DeploymentConfig != nil && deployConfigContainsVaultSecret(in.DeploymentConfig.Config, in.DeploymentConfig.Instructions, secrets) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project deployment configuration must not contain Vault secret values"})
+		return
+	}
 	item, err := s.store.CreateProject(r.Context(), in)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, item)
+	writeJSON(w, http.StatusCreated, redactProject(item, secrets))
 }
 
 func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
@@ -57,12 +66,17 @@ func (s *Server) handleUpdateProject(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid json"})
 		return
 	}
+	secrets := s.bestEffortVaultSecretValues(r.Context())
+	if in.DeploymentConfig != nil && deployConfigContainsVaultSecret(in.DeploymentConfig.Config, in.DeploymentConfig.Instructions, secrets) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "project deployment configuration must not contain Vault secret values"})
+		return
+	}
 	item, err := s.store.UpdateProject(r.Context(), r.PathValue("id"), in)
 	if err != nil {
 		writeStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, item)
+	writeJSON(w, http.StatusOK, redactProject(item, secrets))
 }
 
 func (s *Server) handleDeleteProject(w http.ResponseWriter, r *http.Request) {
